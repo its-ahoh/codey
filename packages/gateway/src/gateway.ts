@@ -448,7 +448,7 @@ export class Codey {
   }
 
   private getForceWorktree(): boolean {
-    return (this.configManager as { getForceWorktree?: () => boolean } | undefined)?.getForceWorktree?.() ?? false;
+    return this.configManager?.getForceWorktree() ?? false;
   }
 
   /** Bot session TTL — after this, the next call re-bootstraps so a
