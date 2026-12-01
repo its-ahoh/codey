@@ -500,7 +500,8 @@ export interface GatewayConfig {
   advisor?: AdvisorSettings;
   /** Aide (lightweight housekeeping LLM) settings. */
   aide?: AideSettings;
-  /** Which scheduler-lease role this process claims. Daemon wins over embedded.
+  /** Who takes due automations when two gateways share one Codey home: the
+   *  daemon always, an embedded gateway only while no daemon is alive.
    *  Default 'daemon' (the standalone gateway). The Mac app passes 'embedded'. */
   automationRole?: 'daemon' | 'embedded';
 }

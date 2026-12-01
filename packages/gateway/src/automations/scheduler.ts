@@ -1,0 +1,152 @@
+// packages/gateway/src/automations/scheduler.ts
+//
+// "When does an automation run?" lives in agent-cron, used here as a library:
+// every schedule slot is a cron timer in its own SQLite file, and a due timer
+// comes back as an event that exactly one Codey process takes. What runs, and
+// how, stays in engine.ts.
+import * as cron from 'agent-cron';
+import { isScheduled } from '@codey/core';
+import type { Automation, AutomationScheduleSlot } from '@codey/core';
+
+/** The one agent-cron agent that owns every Codey timer. */
+const AGENT = 'codey';
+const RUN = 'automation:';
+const EXPIRE = 'expire:';
+/** Heartbeat of the standalone gateway, read by the Mac app's gateway. */
+const DAEMON_BEAT = 'codey_daemon_beat';
+/** Three 30s ticks without a heartbeat means the daemon is gone. */
+export const DAEMON_STALE_MS = 90_000;
+const CLEAN_EVERY_MS = 3_600_000;
+const KEEP_FINISHED_MS = 7 * 24 * 3_600_000;
+
+/** Something that came due. */
+export type DueItem =
+  | { kind: 'run'; automationId: string; dueAt: number }
+  | { kind: 'expire'; automationId: string; runId: string };
+
+/** A parked run and the moment its question stops being answerable. */
+export interface ParkedRun { automationId: string; runId: string; expiresAt: number }
+
+export interface AutomationScheduler {
+  /** Make the stored timers match the automations and parked runs. */
+  sync(automations: Automation[], parked: ParkedRun[], now: number): void;
+  /** Everything that came due and is this process's to handle. Each item is
+   *  returned to one process only, and only once. */
+  due(now: number): Promise<DueItem[]>;
+  close(): void;
+}
+
+/** One schedule slot as a 5-field cron expression. */
+export function slotCron(slot: AutomationScheduleSlot): string {
+  const days = slot.daysOfWeek?.length
+    ? [...new Set(slot.daysOfWeek)].sort((a, b) => a - b).join(',')
+    : '*';
+  return `${slot.minute} ${slot.hour} * * ${days}`;
+}
+
+interface Wanted { name: string; kind: 'cron' | 'once'; spec?: string; tz?: string; dueAt?: number }
+
+const keyOf = (t: { name: string | null; spec?: string | null; tz?: string | null }): string =>
+  `${t.name ?? ''}|${t.spec ?? ''}|${t.tz ?? ''}`;
+
+export class AgentCronScheduler implements AutomationScheduler {
+  private readonly store: cron.Store;
+  private lastClean = 0;
+
+  /**
+   * `role` decides who takes due work when two gateways share one Codey home:
+   * the standalone daemon always does, and the Mac app's embedded gateway only
+   * while no daemon is alive. The daemon is the one with the chat channels, so
+   * a run it could have taken must not land in a process that cannot report.
+   */
+  constructor(
+    dir: string,
+    private readonly role: 'daemon' | 'embedded',
+    private readonly log: (msg: string) => void = () => {},
+  ) {
+    this.store = cron.openStore(dir);
+    // The command is never run: Codey takes its events itself.
+    cron.connectAgent(this.store, { name: AGENT, command: 'true' });
+  }
+
+  sync(automations: Automation[], parked: ParkedRun[], now: number): void {
+    const wanted = new Map<string, Wanted>();
+    for (const a of automations) {
+      if (!isScheduled(a)) continue;
+      // One automation with garbage data (an unknown time zone, an hour of 99)
+      // must not stop every other schedule from being kept.
+      try {
+        cron.checkZone(a.schedule.tz);
+        for (const slot of a.schedule.slots) {
+          const spec = slotCron(slot);
+          cron.parseCron(spec);
+          const w: Wanted = { name: `${RUN}${a.id}`, kind: 'cron', spec, tz: a.schedule.tz };
+          wanted.set(keyOf(w), w);
+        }
+      } catch (err) {
+        this.log(`schedule eval failed for ${a.name}: ${(err as Error)?.message}`);
+      }
+    }
+    for (const p of parked) {
+      const w: Wanted = { name: `${EXPIRE}${p.automationId}:${p.runId}`, kind: 'once', dueAt: p.expiresAt };
+      wanted.set(keyOf(w), w);
+    }
+
+    // One transaction: two gateways syncing at the same moment must not both
+    // add the same timer, or its slot would fire twice.
+    this.store.tx(() => {
+      const have = new Set<string>();
+      for (const t of cron.listTimers(this.store, { agent: AGENT })) {
+        const key = keyOf(t);
+        if (wanted.has(key) && !have.has(key)) have.add(key);
+        else cron.cancelTimer(this.store, t.id);
+      }
+      for (const [key, w] of wanted) {
+        if (have.has(key)) continue;
+        cron.addTimer(this.store, {
+          agent: AGENT, name: w.name, prompt: w.name, kind: w.kind, spec: w.spec, tz: w.tz,
+          // From one minute back, so a slot in the current minute still fires
+          // now (nextCron returns the first minute strictly after its start).
+          nextDueAt: w.kind === 'cron' ? cron.nextCron(w.spec!, now - 60_000, w.tz) : w.dueAt,
+          maxAttempts: 1,
+        }, now);
+      }
+    });
+  }
+
+  async due(now: number): Promise<DueItem[]> {
+    await cron.fireDueTimers(this.store, now);
+    if (now - this.lastClean >= CLEAN_EVERY_MS) {
+      this.lastClean = now;
+      cron.cleanFinished(this.store, { before: now - KEEP_FINISHED_MS, failed: true });
+    }
+    if (this.role === 'daemon') {
+      this.store.setMeta(DAEMON_BEAT, now);
+    } else {
+      const beat = Number(this.store.getMeta(DAEMON_BEAT));
+      if (beat && now - beat <= DAEMON_STALE_MS) return []; // the daemon is alive: its work
+    }
+
+    const items: DueItem[] = [];
+    for (let batch = cron.takeEvents(this.store, AGENT, now); batch.length; batch = cron.takeEvents(this.store, AGENT, now)) {
+      for (const e of batch) {
+        const name = e.title ?? '';
+        if (name.startsWith(RUN)) {
+          items.push({ kind: 'run', automationId: name.slice(RUN.length), dueAt: e.due_at ?? now });
+        } else if (name.startsWith(EXPIRE)) {
+          const [automationId, runId] = name.slice(EXPIRE.length).split(':');
+          if (automationId && runId) items.push({ kind: 'expire', automationId, runId });
+        }
+      }
+    }
+    return items;
+  }
+
+  close(): void {
+    // Let the Mac app's gateway take over at once, not after the stale window.
+    if (this.role === 'daemon') {
+      try { this.store.setMeta(DAEMON_BEAT, null); } catch { /* closing anyway */ }
+    }
+    try { this.store.close(); } catch { /* already closed */ }
+  }
+}

@@ -3,9 +3,9 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { AutomationEngine, OUTPUT_CAP, PARKED_TTL_MS, type EngineDeps } from './engine';
+import { AutomationEngine, LATE_GRACE_MS, OUTPUT_CAP, PARKED_TTL_MS, type EngineDeps } from './engine';
 import { AutomationStore } from './store';
-import { SchedulerLease } from './lease';
+import { AgentCronScheduler, DAEMON_STALE_MS } from './scheduler';
 import type { Automation, AutomationEvent } from '@codey/core';
 
 // 2026-07-02T09:00:00 Asia/Shanghai
@@ -17,8 +17,15 @@ let events: AutomationEvent[];
 let deps: EngineDeps;
 let now: number;
 
+const logs: string[] = [];
+const scheduler = (role: 'daemon' | 'embedded' = 'daemon') =>
+  new AgentCronScheduler(path.join(dir, 'agent-cron'), role, msg => logs.push(msg));
+
 const makeEngine = (over: Partial<EngineDeps> = {}) =>
   new AutomationEngine({ ...deps, ...over });
+
+/** tick() starts scheduled runs without awaiting them. */
+const settle = () => new Promise(r => setTimeout(r, 0));
 
 const seed = (over: Partial<Automation> = {}) =>
   store.create({
@@ -33,15 +40,17 @@ beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-'));
   store = new AutomationStore(dir);
   events = [];
+  logs.length = 0;
   now = SH_9AM;
   deps = {
     store,
-    lease: new SchedulerLease(path.join(dir, 'scheduler.lock'), 'daemon'),
+    scheduler: scheduler(),
     runTarget: vi.fn(async () => ({ output: 'ok' })),
     resumeTarget: vi.fn(async () => ({ output: 'resumed ok' })),
     report: vi.fn(async () => undefined),
     onEvent: ev => events.push(ev),
     now: () => now,
+    log: msg => logs.push(msg),
   };
 });
 
@@ -67,23 +76,141 @@ describe('tick', () => {
   });
 
   it('one automation with an invalid tz does not starve the others', async () => {
-    seed({ name: 'broken', schedule: { slots: [{ hour: 9, minute: 0 }], tz: 'Beijing' } }); // Intl throws RangeError
+    seed({ name: 'broken', schedule: { slots: [{ hour: 9, minute: 0 }], tz: 'Beijing' } }); // not a time zone name
     const good = seed({ name: 'good' });
-    const logs: string[] = [];
-    await makeEngine({ log: msg => logs.push(msg) }).tick();
-    await new Promise(r => setTimeout(r, 0)); // tick fires runNow without awaiting it
+    await makeEngine().tick();
+    await settle();
     expect(deps.runTarget).toHaveBeenCalledTimes(1);
     expect(store.listRuns(good.id)).toHaveLength(1);
     expect(logs.some(l => l.includes('schedule eval failed for broken'))).toBe(true);
   });
 
-  it('does nothing without the lease', async () => {
-    fs.writeFileSync(path.join(dir, 'scheduler.lock'),
-      JSON.stringify({ pid: 999999, role: 'daemon', heartbeatAt: now }));
+  it('fires again at the next slot, in the schedule time zone', async () => {
     seed();
-    const engine = makeEngine({ lease: new SchedulerLease(path.join(dir, 'scheduler.lock'), 'embedded') });
+    const engine = makeEngine();
     await engine.tick();
+    await settle();
+    now += 23 * 3600_000; // 08:00 the next day in Shanghai
+    await engine.tick();
+    await settle();
+    expect(deps.runTarget).toHaveBeenCalledTimes(1);
+    now += 3600_000 + 20_000; // 09:00:20
+    await engine.tick();
+    await settle();
+    expect(deps.runTarget).toHaveBeenCalledTimes(2);
+  });
+
+  it('honours days of the week and several slots', async () => {
+    // SH_9AM is a Thursday (4) in Shanghai.
+    seed({ name: 'not today', schedule: { slots: [{ hour: 9, minute: 0, daysOfWeek: [1, 5] }], tz: 'Asia/Shanghai' } });
+    const two = seed({ name: 'two', schedule: { slots: [{ hour: 9, minute: 0, daysOfWeek: [4] }, { hour: 9, minute: 30 }], tz: 'Asia/Shanghai' } });
+    const engine = makeEngine();
+    await engine.tick();
+    await settle();
+    expect(deps.runTarget).toHaveBeenCalledTimes(1);
+    now += 30 * 60_000;
+    await engine.tick();
+    await settle();
+    expect(deps.runTarget).toHaveBeenCalledTimes(2);
+    expect(store.listRuns(two.id)).toHaveLength(2);
+  });
+
+  it('drops a slot that came due while Codey was not running', async () => {
+    const a = seed();
+    await makeEngine({ scheduler: scheduler() }).tick(); // 09:00 fires; next slot is tomorrow 09:00
+    await settle();
+    now += 24 * 3600_000 + LATE_GRACE_MS + 60_000; // back up well after the next slot
+    await makeEngine({ scheduler: scheduler() }).tick();
+    await settle();
+    expect(deps.runTarget).toHaveBeenCalledTimes(1);
+    expect(logs.some(l => l.includes('missed its slot'))).toBe(true);
+    now = SH_9AM + 48 * 3600_000 + 10_000; // the slot after that is on time
+    await makeEngine({ scheduler: scheduler() }).tick();
+    await settle();
+    expect(deps.runTarget).toHaveBeenCalledTimes(2);
+    expect(store.listRuns(a.id)).toHaveLength(2);
+  });
+
+  it('does not fire a slot twice when the schedule is switched off and on inside its minute', async () => {
+    const a = seed();
+    const engine = makeEngine();
+    await engine.tick();
+    await settle();
+    store.setEnabled(a.id, false, now);
+    now += 10_000;
+    await engine.tick();
+    store.setEnabled(a.id, true, now);
+    now += 10_000;
+    await engine.tick();
+    await settle();
+    expect(deps.runTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops firing once the schedule is removed or the automation is deleted', async () => {
+    const a = seed();
+    const b = seed({ name: 'b' });
+    const engine = makeEngine();
+    now -= 60 * 60_000; // 08:00: nothing due yet, timers get set
+    await engine.tick();
+    store.update(a.id, { schedule: undefined }, now);
+    store.delete(b.id);
+    now += 60 * 60_000;
+    await engine.tick();
+    await settle();
     expect(deps.runTarget).not.toHaveBeenCalled();
+  });
+
+  it('a changed time fires at the new time only', async () => {
+    const a = seed();
+    const engine = makeEngine();
+    now -= 60 * 60_000;
+    await engine.tick();
+    store.update(a.id, { schedule: { slots: [{ hour: 10, minute: 0 }], tz: 'Asia/Shanghai' } }, now);
+    now += 60 * 60_000; // 09:00, the old time
+    await engine.tick();
+    await settle();
+    expect(deps.runTarget).not.toHaveBeenCalled();
+    now += 60 * 60_000; // 10:00
+    await engine.tick();
+    await settle();
+    expect(deps.runTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it('two gateways on one Codey home fire a slot once', async () => {
+    seed();
+    const other = makeEngine({ scheduler: scheduler() });
+    await Promise.all([makeEngine().tick(), other.tick()]);
+    await settle();
+    expect(deps.runTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it('an embedded gateway leaves due work to a live daemon, and takes over when it is gone', async () => {
+    seed();
+    const daemon = makeEngine();
+    const embedded = makeEngine({ scheduler: scheduler('embedded') });
+    now -= 60_000; // 08:59: the daemon is seen alive, nothing due
+    await daemon.tick();
+    now += 60_000;
+    await embedded.tick(); // the slot is due, but the daemon ticked a minute ago
+    await settle();
+    expect(deps.runTarget).not.toHaveBeenCalled();
+    now += DAEMON_STALE_MS; // no daemon tick since: it is gone
+    await embedded.tick();
+    await settle();
+    expect(deps.runTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it('a daemon that stops hands over at once', async () => {
+    seed();
+    const daemon = makeEngine();
+    const embedded = makeEngine({ scheduler: scheduler('embedded') });
+    now -= 60_000;
+    await daemon.tick();
+    daemon.stop();
+    now += 60_000;
+    await embedded.tick();
+    await settle();
+    expect(deps.runTarget).toHaveBeenCalledTimes(1);
   });
 });
 

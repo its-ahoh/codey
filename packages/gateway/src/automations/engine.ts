@@ -3,19 +3,22 @@ import { randomUUID } from 'crypto';
 import { isScheduled } from '@codey/core';
 import type { Automation, AutomationEvent, AutomationRun } from '@codey/core';
 import { AutomationStore } from './store';
-import { SchedulerLease } from './lease';
-import { shouldFire } from './schedule';
+import type { AutomationScheduler, DueItem, ParkedRun } from './scheduler';
 import type { ParkedInfo } from './parked';
 
 export const OUTPUT_CAP = 32_000;
 export const PARKED_TTL_MS = 7 * 24 * 3600_000;
 export const TICK_MS = 30_000;
+/** A slot that comes due while Codey is not running reaches it late, when it
+ *  next starts. Later than this and the slot is dropped: no back-firing. */
+export const LATE_GRACE_MS = 5 * 60_000;
 
 export interface TargetResult { output: string; parked?: ParkedInfo; error?: string }
 
 export interface EngineDeps {
   store: AutomationStore;
-  lease: SchedulerLease;
+  /** Decides when things come due (agent-cron in production). */
+  scheduler: AutomationScheduler;
   /** Execute the automation's rendered brief headlessly (gateway adapter).
    *  `runId` identifies the run for per-run activity logging. */
   runTarget: (a: Automation, runId: string) => Promise<TargetResult>;
@@ -38,15 +41,12 @@ export class AutomationEngine {
   private timer?: NodeJS.Timeout;
   /** Per-process overlap guard only; a concurrent embedded-gateway runNow is accepted single-user risk (v1). */
   private active = new Set<string>();
-  private _isLeader = false;
 
   constructor(private deps: EngineDeps) {}
 
   private now(): number { return this.deps.now ? this.deps.now() : Date.now(); }
   private log(msg: string): void { this.deps.log?.(msg); }
   private emit(ev: AutomationEvent): void { try { this.deps.onEvent?.(ev); } catch { /* listener bug must not kill runs */ } }
-
-  get isLeader(): boolean { return this._isLeader; }
 
   start(tickMs: number = TICK_MS): void {
     if (this.timer) return;
@@ -57,31 +57,47 @@ export class AutomationEngine {
 
   stop(): void {
     if (this.timer) { clearInterval(this.timer); this.timer = undefined; }
-    this.deps.lease.release();
-    this._isLeader = false;
+    this.deps.scheduler.close();
   }
 
   async tick(): Promise<void> {
     const now = this.now();
-    this._isLeader = this.deps.lease.heartbeat(now) || this.deps.lease.tryAcquire(now);
-    if (!this._isLeader) return;
-    // Leader-only: patchRun is a whole-file rewrite, so a non-leader running
-    // expiry could clobber the leader's concurrent appendRun.
-    this.expireParked(now);
-    for (const a of this.deps.store.list()) {
-      // One automation with garbage data (e.g. an invalid tz makes Intl throw
-      // a RangeError inside shouldFire) must not abort the whole tick and
-      // starve every other schedule.
+    const automations = this.deps.store.list();
+    this.deps.scheduler.sync(automations, this.parkedRuns(automations), now);
+    for (const item of await this.deps.scheduler.due(now)) {
+      // One bad item must not drop the rest of the batch: each was handed to
+      // this process only, so nobody else will pick it up.
       try {
-        if (!isScheduled(a)) continue;
-        if (!shouldFire(a.schedule, a.lastFiredAt, now)) continue;
-        // Record the slot BEFORE running so a crash mid-run can't re-fire it.
-        this.deps.store.recordLastFired(a.id, now);
-        void this.runNow(a.id, 'schedule').catch(err => this.log(`scheduled run failed: ${err?.message}`));
+        if (item.kind === 'run') this.fire(item, now);
+        else this.expireParked(item);
       } catch (err) {
-        this.log(`schedule eval failed for ${a.name}: ${(err as Error)?.message}`);
+        this.log(`due item failed (${item.kind} ${item.automationId}): ${(err as Error)?.message}`);
       }
     }
+  }
+
+  /** Latest-run-is-parked automations, with when each question expires. */
+  private parkedRuns(automations: Automation[]): ParkedRun[] {
+    const parked: ParkedRun[] = [];
+    for (const a of automations) {
+      const latest = this.deps.store.listRuns(a.id, 1)[0];
+      if (latest?.status === 'parked') {
+        parked.push({ automationId: a.id, runId: latest.runId, expiresAt: latest.startedAt + PARKED_TTL_MS });
+      }
+    }
+    return parked;
+  }
+
+  private fire(item: Extract<DueItem, { kind: 'run' }>, now: number): void {
+    const a = this.deps.store.get(item.automationId);
+    if (!a || !isScheduled(a)) return; // deleted or switched to manual since the slot was set
+    if (now - item.dueAt > LATE_GRACE_MS) { this.log(`skip ${a.name}: missed its slot (Codey was not running)`); return; }
+    // A timer that was removed and added again inside one minute (disable,
+    // then enable) comes due a second time for the slot that already ran.
+    if (a.lastFiredAt !== undefined && a.lastFiredAt >= item.dueAt) return;
+    // Record the slot BEFORE running so a crash mid-run can't re-fire it.
+    this.deps.store.recordLastFired(a.id, now);
+    void this.runNow(a.id, 'schedule').catch(err => this.log(`scheduled run failed: ${err?.message}`));
   }
 
   /** Manual + scheduled entry. Works without the lease (spec: non-leaders serve runNow). */
@@ -153,19 +169,17 @@ export class AutomationEngine {
     return run;
   }
 
-  /** Parked questions older than the TTL fail out — a changed world shouldn't resume. */
-  private expireParked(now: number): void {
-    for (const a of this.deps.store.list()) {
-      const latest = this.deps.store.listRuns(a.id, 1)[0];
-      if (latest?.status === 'parked' && now - latest.startedAt > PARKED_TTL_MS) {
-        const error = 'parked question expired after 7 days without an answer';
-        this.deps.store.patchRun(a.id, latest.runId, { status: 'failed', error });
-        // Expiry must not be silent; notifying is the UI layer's job via the event.
-        this.emit({
-          type: 'run-finished', automationId: a.id, runId: latest.runId,
-          run: { ...latest, status: 'failed', error },
-        });
-      }
-    }
+  /** A parked question nobody answered within the TTL fails out — a changed
+   *  world shouldn't resume. */
+  private expireParked(item: Extract<DueItem, { kind: 'expire' }>): void {
+    const latest = this.deps.store.listRuns(item.automationId, 1)[0];
+    if (!latest || latest.runId !== item.runId || latest.status !== 'parked') return; // answered meanwhile
+    const error = 'parked question expired after 7 days without an answer';
+    this.deps.store.patchRun(item.automationId, latest.runId, { status: 'failed', error });
+    // Expiry must not be silent; notifying is the UI layer's job via the event.
+    this.emit({
+      type: 'run-finished', automationId: item.automationId, runId: latest.runId,
+      run: { ...latest, status: 'failed', error },
+    });
   }
 }

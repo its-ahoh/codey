@@ -15,7 +15,7 @@ import { writeTranscriptSlice, TranscriptSlice, AgentRequest, AgentResponse, Aid
 import { randomUUID, createHash } from 'crypto';
 import { AutomationStore } from './automations/store';
 import { AutomationEngine, TargetResult } from './automations/engine';
-import { SchedulerLease } from './automations/lease';
+import { AgentCronScheduler } from './automations/scheduler';
 import { AutomationChatManager, ChatStep } from './automations/chat';
 import { DryRunManager } from './automations/dry-run';
 import { needsRecheck, verdictToCheck } from './automations/check';
@@ -1932,7 +1932,8 @@ export class Codey {
     const role = this.config.automationRole ?? 'daemon';
     this.automationEngine = new AutomationEngine({
       store: this.automationStore,
-      lease: new SchedulerLease(path.join(base, 'automation-scheduler.lock'), role),
+      scheduler: new AgentCronScheduler(
+        path.join(base, 'agent-cron'), role, (msg) => this.logger.info(`[automations] ${msg}`)),
       runTarget: (a, runId) => this.runAutomationTurn(a, renderBrief(a.brief, a.params), { runId }),
       resumeTarget: (a, answer, runId) => this.runAutomationTurn(a, answer, { resume: true, runId }),
       report: (a, run) => this.deliverAutomationReport(a, run),
@@ -2394,8 +2395,8 @@ export class Codey {
       clearInterval(this.conversationCleanupInterval);
       this.conversationCleanupInterval = undefined;
     }
-    // Note: engine.stop() does not await in-flight runs and releases the
-    // scheduler lease immediately (accepted v1 risk).
+    // Note: engine.stop() does not await in-flight runs and closes the
+    // scheduler immediately (accepted v1 risk).
     this.automationEngine?.stop();
     this.contextManager.shutdown();
     for (const handler of this.handlers.values()) {
