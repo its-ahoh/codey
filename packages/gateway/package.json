@@ -22,8 +22,8 @@
     "api-token": "cd ../.. && ts-node packages/gateway/src/index.ts api-token"
   },
   "dependencies": {
+    "@ahoh.tech/agent-cron": "^0.2.0",
     "@codey/core": "*",
-    "agent-cron": "file:vendor/agent-cron-0.2.0.tgz",
     "better-sqlite3": "^12.10.0",
     "discord.js": "^14.0.0",
     "dotenv": "^16.0.0",

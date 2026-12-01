@@ -4,7 +4,7 @@
 // every schedule slot is a cron timer in its own SQLite file, and a due timer
 // comes back as an event that exactly one Codey process takes. What runs, and
 // how, stays in engine.ts.
-import * as cron from 'agent-cron';
+import * as cron from '@ahoh.tech/agent-cron';
 import { isScheduled } from '@codey/core';
 import type { Automation, AutomationScheduleSlot } from '@codey/core';
 
