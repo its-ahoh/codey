@@ -50,7 +50,8 @@ const keyOf = (t: { name: string | null; spec?: string | null; tz?: string | nul
   `${t.name ?? ''}|${t.spec ?? ''}|${t.tz ?? ''}`;
 
 export class AgentCronScheduler implements AutomationScheduler {
-  private readonly store: cron.Store;
+  private opened?: cron.Store;
+  private closed = false;
   private lastClean = 0;
 
   /**
@@ -60,13 +61,31 @@ export class AgentCronScheduler implements AutomationScheduler {
    * a run it could have taken must not land in a process that cannot report.
    */
   constructor(
-    dir: string,
+    private readonly dir: string,
     private readonly role: 'daemon' | 'embedded',
     private readonly log: (msg: string) => void = () => {},
-  ) {
-    this.store = cron.openStore(dir);
-    // The command is never run: Codey takes its events itself.
-    cron.connectAgent(this.store, { name: AGENT, command: 'true' });
+  ) {}
+
+  /** Opened on first use, not in the constructor: a store that cannot be
+   *  opened (locked mid-upgrade by the other gateway, a broken file) must not
+   *  stop the gateway from starting. The tick that hit it fails and logs, and
+   *  the next one tries again. */
+  private get store(): cron.Store {
+    if (!this.opened) {
+      // A tick still in flight at shutdown must not reopen the store (and,
+      // on the daemon, write back the heartbeat close() just cleared).
+      if (this.closed) throw new Error('scheduler is closed');
+      const store = cron.openStore(this.dir);
+      try {
+        // The command is never run: Codey takes its events itself.
+        cron.connectAgent(store, { name: AGENT, command: 'true' });
+      } catch (err) {
+        try { store.close(); } catch { /* reporting the first error */ }
+        throw err;
+      }
+      this.opened = store;
+    }
+    return this.opened;
   }
 
   sync(automations: Automation[], parked: ParkedRun[], now: number): void {
@@ -143,10 +162,14 @@ export class AgentCronScheduler implements AutomationScheduler {
   }
 
   close(): void {
+    this.closed = true;
+    const store = this.opened;
+    if (!store) return;
+    this.opened = undefined;
     // Let the Mac app's gateway take over at once, not after the stale window.
     if (this.role === 'daemon') {
-      try { this.store.setMeta(DAEMON_BEAT, null); } catch { /* closing anyway */ }
+      try { store.setMeta(DAEMON_BEAT, null); } catch { /* closing anyway */ }
     }
-    try { this.store.close(); } catch { /* already closed */ }
+    try { store.close(); } catch { /* already closed */ }
   }
 }

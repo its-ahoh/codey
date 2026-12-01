@@ -77,3 +77,38 @@ describe('AgentCronScheduler', () => {
     s.close();
   });
 });
+
+describe('AgentCronScheduler store opening', () => {
+  it('does not throw at construction when the store cannot be opened, and opens it on a later try', async () => {
+    // A plain file where the store directory should be: opening fails.
+    const blocked = path.join(dir, 'blocked');
+    fs.writeFileSync(blocked, '');
+    const s = new AgentCronScheduler(blocked, 'daemon');
+    expect(() => s.sync([automation('a')], [], SH_9AM - 60_000)).toThrow();
+
+    // The blocker goes away (say, the other gateway finished upgrading it).
+    fs.rmSync(blocked);
+    s.sync([automation('a')], [], SH_9AM - 60_000);
+    expect(await s.due(SH_9AM)).toEqual([{ kind: 'run', automationId: 'a', dueAt: SH_9AM }]);
+    s.close();
+  });
+
+  it('refuses to reopen after close, so a late tick cannot bring back the daemon heartbeat', async () => {
+    const daemon = new AgentCronScheduler(dir, 'daemon');
+    await daemon.due(SH_9AM - 60_000); // heartbeat
+    daemon.close();
+    // Without the guard this would reopen the store and beat again at 9:00.
+    await expect(daemon.due(SH_9AM)).rejects.toThrow(/closed/);
+
+    // So the embedded gateway takes the 9:00 slot at once, not 90s later.
+    const embedded = new AgentCronScheduler(dir, 'embedded');
+    embedded.sync([automation('a')], [], SH_9AM - 60_000);
+    expect(await embedded.due(SH_9AM + 20_000)).toEqual([{ kind: 'run', automationId: 'a', dueAt: SH_9AM }]);
+    embedded.close();
+  });
+
+  it('closes cleanly when it was never opened', () => {
+    expect(() => new AgentCronScheduler(path.join(dir, 'never'), 'daemon').close()).not.toThrow();
+    expect(fs.existsSync(path.join(dir, 'never'))).toBe(false);
+  });
+});
