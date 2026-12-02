@@ -32,7 +32,7 @@ describe('automation chats are hidden', () => {
   });
 
   it('reload sees cross-process changes, new chats, and deletions', () => {
-    // Two managers on the same root simulate the daemon + embedded gateways.
+    // Two managers on the same root simulate two processes.
     const root = makeRoot();
     const a = new ChatManager(root);
     const b = new ChatManager(root);

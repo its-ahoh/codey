@@ -80,7 +80,9 @@
 
 ## 快速开始
 
-需要 Node.js 24.12 及以上，并至少装好一个 Agent CLI。这是一个 monorepo，包含三个工作区：`@codey/core`、`@codey/gateway` 和 `codey-mac`。
+Codey 以 macOS 应用的形式运行，gateway 就在应用里面：没有单独的服务要启动，退出应用后聊天 Bot 和定时自动化也会停。
+
+从源码构建需要一台 Mac、Node.js 24.12 及以上，并至少装好一个 Agent CLI。这是一个 monorepo，包含三个工作区：`@codey/core`、`@codey/gateway` 和 `codey-mac`。
 
 ```bash
 # 安装依赖（所有工作区）
@@ -89,22 +91,17 @@ npm install
 # 构建全部
 npm run build
 
-# 复制配置模板
+# 复制配置模板（可选；在应用的设置里修改也会写这个文件）
 cp gateway.json.example gateway.json
 
-# 配置（可选）
-npm run configure
+# 以热更新的开发模式运行应用
+npm run dev -w codey-mac
 
-# 启动网关
-npm start
+# 或者在 codey-mac/release/ 生成 DMG
+npm run build:mac -w codey-mac
 ```
 
-在开发模式下运行 macOS 应用：
-
-```bash
-npm run dev -w codey-mac        # 带热更新的开发模式
-npm run build:mac -w codey-mac  # 在 codey-mac/release/ 生成 DMG
-```
+默认 Agent 和模型、渠道、API key 都在应用的设置里配置。
 
 ## 配置
 
@@ -289,18 +286,17 @@ workspaces/
 - `GET /metrics` - Prometheus 风格指标
 - `GET /ready` - 就绪检查
 
-## CLI 命令
+## 开发命令
 
 ```bash
-npm run configure              # 交互式配置
-npm run status                 # 显示配置
-npm run set-agent claude-code  # 设置默认编码代理
-npm run set-model              # 设置默认模型
-npm run tui                    # 启动终端 UI
 npm run build                  # 构建所有工作区
+npm run dev -w codey-mac       # 以热更新模式运行应用
+npm test                       # 运行全部单元测试
+npm run lint                   # 代码检查
+npm run typecheck              # 类型检查
 ```
 
-其他配置请在 macOS 应用的设置里调整，或编辑 `gateway.json`。密钥请放在设置里，不要写进这个文件。
+配置请在 macOS 应用的设置里调整，或编辑 `gateway.json`。密钥请放在设置里，不要写进这个文件。
 
 ## 项目结构
 
@@ -309,14 +305,13 @@ packages/
 ├── core/                # 共享类型、Agent、工作区与 Bot 管理器
 │   └── src/
 │       └── agents/      # 编码 Agent 适配器（claude-code、opencode、codex、pi、cursor、grok）
-└── gateway/             # 网关服务与渠道
+└── gateway/             # 网关（跑在 Mac 应用里）与渠道
     └── src/
         ├── channels/    # 聊天平台处理器（telegram、discord、imessage）
         ├── config.ts
         ├── gateway.ts
         ├── health.ts
-        ├── logger.ts
-        └── index.ts
+        └── logger.ts
 codey-mac/               # macOS 应用（Electron + React）
 ├── electron/            # 主进程与 preload
 └── src/                 # 渲染进程（React UI）
@@ -344,7 +339,7 @@ Codey 通过本地 MCP stdio 使用官方的 `co-memo` 0.8.4 包，gateway 需�
 Codey 本身完全本地 —— gateway、macOS 应用、语音 helper 都跑在你自己机器上。代码只会去它本来就会去的地方（你选的那个 Agent CLI），不会多走一步。用本地 WhisperKit 时语音也不出本机。
 
 **支持哪些平台？**
-gateway 是 Node.js，Node 能跑的地方都能跑；桌面应用和语音输入目前仅限 macOS。
+仅支持 macOS。Codey 以 Mac 应用的形式运行，gateway 是应用的一部分。
 
 **能在手机上用吗？**
 可以 —— 接上 Telegram、Discord 或 iMessage（扫码配对即可），在任何地方对同一批 workspace 发任务。

@@ -114,7 +114,7 @@ export class SecretStore {
     writeSecureJson(this.filePath, this.file);
   }
 
-  /** Re-read from disk. Another process (the Mac app, the daemon) may have written. */
+  /** Re-read from disk. Another process may have written. */
   reload(): void {
     this.file = this.read();
   }

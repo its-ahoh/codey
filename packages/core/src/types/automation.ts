@@ -86,9 +86,7 @@ export function normalizeNotifyMode(v: unknown): AutomationNotifyMode {
 }
 
 export interface AutomationReport {
-  /** OS notification policy (delivered by the Mac app when attached).
-   *  Delivery rides on automation events: a headless daemon with no event
-   *  listener produces no notification. */
+  /** OS notification policy. The Mac app delivers it from automation events. */
   notify: AutomationNotifyMode;
   /** Optional chat/channel post, e.g. { platform: 'telegram', target: '<chatId>' }. */
   channel?: { platform: string; target: string };

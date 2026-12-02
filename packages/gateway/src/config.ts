@@ -790,76 +790,6 @@ export class ConfigManager extends EventEmitter {
     }
     return out;
   }
-
-  // ── Channels ───────────────────────────────────────────────────────
-  setTelegramToken(token: string): void {
-    if (!this.config.channels.telegram) this.config.channels.telegram = { enabled: false, botToken: '' };
-    this.config.channels.telegram.botToken = token;
-    this.save();
-  }
-
-  setDiscordToken(token: string): void {
-    if (!this.config.channels.discord) this.config.channels.discord = { enabled: false, botToken: '' };
-    this.config.channels.discord.botToken = token;
-    this.save();
-  }
-
-  setIMessageSenders(senders: string[]): void {
-    if (!this.config.channels.imessage) this.config.channels.imessage = { enabled: false, allowedSenders: [] };
-    this.config.channels.imessage.allowedSenders = senders;
-    this.save();
-  }
-
-  enableChannel(channel: 'telegram' | 'discord' | 'imessage'): void {
-    if (channel === 'telegram' && this.config.channels.telegram) this.config.channels.telegram.enabled = true;
-    else if (channel === 'discord' && this.config.channels.discord) this.config.channels.discord.enabled = true;
-    else if (channel === 'imessage') {
-      if (this.config.channels.imessage) this.config.channels.imessage.enabled = true;
-      else this.config.channels.imessage = { enabled: true };
-    }
-    this.save();
-  }
-
-  disableChannel(channel: 'telegram' | 'discord' | 'imessage'): void {
-    if (channel === 'telegram' && this.config.channels.telegram) this.config.channels.telegram.enabled = false;
-    else if (channel === 'discord' && this.config.channels.discord) this.config.channels.discord.enabled = false;
-    else if (channel === 'imessage' && this.config.channels.imessage) this.config.channels.imessage.enabled = false;
-    this.save();
-  }
-
-  // ── Dev settings ───────────────────────────────────────────────────
-  getLogLevel(): string { return this.config.dev.logLevel; }
-
-  setLogLevel(level: 'debug' | 'info' | 'warn' | 'error'): void {
-    this.config.dev.logLevel = level;
-    this.save();
-  }
-
-  printConfig(): void {
-    console.log('\n📋 Current Configuration:');
-    console.log('─'.repeat(40));
-    console.log('Gateway:');
-    console.log(`  Default Agent: ${this.getDefaultAgent()}`);
-    console.log(`  Default Model: ${this.getDefaultModel() || '(none)'}`);
-    console.log(`  Port: ${this.config.gateway.port}`);
-    console.log('\nChannels:');
-    console.log(`  Telegram: ${this.config.channels.telegram?.enabled ? '✅' : '❌'}`);
-    console.log(`  Discord: ${this.config.channels.discord?.enabled ? '✅' : '❌'}`);
-    console.log(`  iMessage: ${this.config.channels.imessage?.enabled ? '✅' : '❌'}`);
-    console.log(`\nModels (${this.config.models.length}):`);
-    for (const m of this.config.models) {
-      const keyHint = m.apiKeyRef ? ` 🔑 ${m.apiKeyRef}` : ' (default)';
-      console.log(`  • ${m.model} [${m.apiType}]${keyHint}`);
-    }
-    console.log(`\nAgents:`);
-    const inOrder = new Set(this.config.fallback.order.map(e => e.agent));
-    for (const a of ['claude-code', 'opencode', 'codex', 'pi', 'cursor', 'grok'] as const) {
-      console.log(`  ${inOrder.has(a) ? '✅' : '❌'} ${a}`);
-    }
-    console.log(`\nPriority: ${this.config.fallback.enabled ? '✅' : '❌'} order=${formatFallbackOrder(this.config.fallback.order)}`);
-    console.log(`\nDev:\n  Log Level: ${this.config.dev.logLevel}`);
-    console.log('─'.repeat(40) + '\n');
-  }
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────
@@ -872,10 +802,6 @@ const KNOWN_AGENTS: ReadonlySet<CodingAgent> = new Set(['claude-code', 'opencode
  * model ids are kept and validated lazily at run time so a stale model rename
  * doesn't silently delete user-configured fallback steps.
  */
-export function formatFallbackOrder(order: FallbackEntry[]): string {
-  return order.map(e => (e.model ? `${e.agent}(${e.model})` : e.agent)).join(' → ');
-}
-
 function normalizeFallback(raw: any, defaults: FallbackConfig): FallbackConfig {
   if (!raw || typeof raw !== 'object') return defaults;
   const order: FallbackEntry[] = Array.isArray(raw.order)

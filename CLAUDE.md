@@ -8,17 +8,16 @@ Codey — a TypeScript gateway that routes prompts from chat platforms (Telegram
 
 ## Commands
 
+Codey runs only as the Mac app (`codey-mac`). The gateway (`packages/gateway`)
+is a library the app's main process loads (`new Codey(...)` in
+`codey-mac/electron/main.ts`); it has no entry point or CLI of its own.
+
 ```bash
-npm run build          # Compile TypeScript to dist/
-npm run dev            # Run with ts-node (development)
-npm start              # Run compiled build
-npm run watch          # TypeScript watch mode
-npm run configure      # Interactive config setup
-npm run status         # Show current config
-npm run set-agent      # Set default coding agent
-npm run set-model      # Set default model
-npm test               # Run all workspace unit tests (Vitest)
-npm run lint           # Flag non-English characters in source
+npm run build              # Compile every workspace to dist/
+npm run dev -w codey-mac   # Run the Mac app with hot reload (the only way to run Codey)
+npm test                   # Run all workspace unit tests (Vitest)
+npm run lint               # Flag non-English characters in source, then ESLint
+npm run typecheck          # Type-check every workspace
 ```
 
 Tests run on Vitest. `npm test` runs every workspace's suite (`packages/core`,
@@ -37,7 +36,7 @@ Tests run on Vitest. `npm test` runs every workspace's suite (`packages/core`,
 - **Bot system** (`src/bots.ts`) — Bots have personality defined in markdown files and execution config in `workspace.json`. Bots run individually (`/bot <name> <task>`) or as teams (`/team <task>`). Teams dispatch in one of three modes: `sequential` (every member runs in order, carrying output forward), `auto` (the Advisor picks the relevant subset), or `roundtable` (all members run concurrently in an Advisor-moderated discussion).
 - **Flow graphs (Sequential)** (`src/team-graph.ts`, `src/judge.ts`) — A `sequential` team may optionally define a `graph` (`{ entry, maxHops, nodes, edges }`) in its config. Nodes are bots (plus `start`/`end`); edges carry natural-language conditions. After each bot runs, a judge LLM (reuses the Advisor's `gateway.json` `advisor.{agent, model}`) picks the next edge by its condition, so flows can branch and loop back to an earlier bot for revision. Reaching an `end` node or the `maxHops` cap stops the run; `validateGraph` drops an invalid graph back to plain linear Sequential. Bots can pause mid-flow with `[ASK_USER]`; pause state is persisted and resumed on both the channel (`handleMessage`) and chat/Mac (`sendToChat`) surfaces via the shared `TeamEmitter` continuation path (`src/team-emitter.ts`) — the same path also powers `sequential` and `auto` resume on chat. Authored on a drag-and-drop canvas in the Mac app (`codey-mac` `FlowEditor.tsx`). `auto` and `roundtable` are unaffected.
 - **Advisor** (`src/advisor.ts`, `src/discussion/parallel-advisor.ts`) — The routing/orchestration LLM behind teams. It is a coordination role only (it never writes code): in `auto`/sequential mode it iteratively picks the next bot and can loop back for revisions; in `parallel` mode an Advisor loop evaluates progress, maintains the shared summary, and decides when to ask the user, continue, or terminate. Configured via `gateway.json` `advisor.{agent, model}` (falls back to the gateway default). Bots escalate to it with an `[ASK_ADVISOR]` line.
-- **Automations** (`src/automations/`) — Saved briefs that run on a schedule or on demand in a hidden chat. *When* one runs is kept by [agent-cron](https://github.com/its-ahoh/agent-cron) (the `@ahoh.tech/agent-cron` npm package), used as a library (`automations/scheduler.ts`): every schedule slot is a cron timer in `~/.codey/agent-cron/`, and a due slot is handed to exactly one gateway process (the standalone daemon first, the Mac app's embedded gateway when no daemon is alive). *What* runs stays here (`automations/engine.ts`): the run itself, parked questions, run history. A slot that comes due while Codey is not running still runs if Codey starts within 5 minutes of it (`LATE_GRACE_MS`); later than that it is dropped.
+- **Automations** (`src/automations/`) — Saved briefs that run on a schedule or on demand in a hidden chat. *When* one runs is kept by [agent-cron](https://github.com/its-ahoh/agent-cron) (the `@ahoh.tech/agent-cron` npm package), used as a library (`automations/scheduler.ts`): every schedule slot is a cron timer in `~/.codey/agent-cron/`, and a due slot is handed out once. The Mac app's gateway is the only one, so quitting the app stops the schedule. *What* runs stays here (`automations/engine.ts`): the run itself, parked questions, run history. A slot that comes due while Codey is not running still runs if Codey starts within 5 minutes of it (`LATE_GRACE_MS`); later than that it is dropped.
 - **Conversation manager** (`src/conversation.ts`) — Tracks multi-user, multi-channel context. 30-minute TTL, max 10 messages per conversation.
 - **Config** (`src/config.ts`) — Persists to `gateway.json`. Manages channels, agents, API keys, models.
 - **Health server** (`src/health.ts`) — HTTP on port+1 with `/health`, `/metrics`, `/ready` endpoints.

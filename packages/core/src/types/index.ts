@@ -7,7 +7,7 @@ export interface CoreLogger {
 }
 
 // Channel type
-export type ChannelType = 'telegram' | 'discord' | 'imessage' | 'tui' | 'voice';
+export type ChannelType = 'telegram' | 'discord' | 'imessage' | 'voice';
 
 // Message from a user
 export interface UserMessage {
@@ -500,10 +500,6 @@ export interface GatewayConfig {
   advisor?: AdvisorSettings;
   /** Aide (lightweight housekeeping LLM) settings. */
   aide?: AideSettings;
-  /** Who takes due automations when two gateways share one Codey home: the
-   *  daemon always, an embedded gateway only while no daemon is alive.
-   *  Default 'daemon' (the standalone gateway). The Mac app passes 'embedded'. */
-  automationRole?: 'daemon' | 'embedded';
 }
 
 export * from './chat';

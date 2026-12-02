@@ -1084,10 +1084,6 @@ function buildRuntimeConfig(json: any): any {
     // Back-compat: old `dispatcher` block becomes `advisor`.
     advisor: json?.advisor ?? json?.dispatcher,
     aide: json?.aide,
-    // The Mac app is a secondary surface: a standalone `codey-gateway` daemon
-    // (if running) takes the due automations. Embedded yields to it instead of
-    // racing for "who fires this automation".
-    automationRole: 'embedded',
   }
 }
 
@@ -1170,7 +1166,7 @@ async function bootInProcessCore() {
     // registration in app.whenReady() isn't blocked by network I/O
     // (e.g. Telegram setMyCommands hanging).
     void inProcessGateway.start().then(() => {
-      // Launch scan: surface results fired by the daemon while the app was closed.
+      // Launch scan: surface results the last session left unseen.
       // Runs only after start() resolves — automations aren't initialized until
       // the end of Codey.start(), so listAutomations()/listAutomationRuns()
       // would see nothing beforehand. Its own try/catch keeps a scan failure
@@ -1182,8 +1178,8 @@ async function bootInProcessCore() {
           if (unseen.length === 0) continue
           sendToRenderer('automation-unseen', { automationId: a.id, runIds: unseen.map((r: any) => r.runId) })
           if (!automationNotificationsAllowed()) continue
-          // Notify only about runs that were never announced live (e.g. fired by
-          // the daemon while the app was closed) — not every unseen one.
+          // Notify only about runs that were never announced live (e.g. the app
+          // quit before the run finished) — not every unseen one.
           const fresh = findUnnotifiedRuns(runs, Date.now())
           if (fresh.length === 0) continue
           const d = decideAutomationNotification(a as any, fresh[0] as any)

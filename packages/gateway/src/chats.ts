@@ -240,9 +240,9 @@ export class ChatManager {
   }
 
   /**
-   * Re-read one chat's file from disk into the cache. Automation chats are
-   * shared across the daemon and embedded (Mac app) gateways — each process
-   * loads chats once, so the in-memory copy can be stale (missing a chat the
+   * Re-read one chat's file from disk into the cache. Two Codey
+   * processes can share one home (a dev build beside the installed app), and
+   * each loads chats once, so the in-memory copy can be stale (missing a chat the
    * other process created, or missing its pendingTeam pause state). If the
    * chat is not cached, its file is looked up across all workspace dirs
    * (mirrors ensureLoaded's scan). If the file is gone, the cache entry is

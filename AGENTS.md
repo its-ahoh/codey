@@ -9,14 +9,8 @@ Codey — a TypeScript gateway that routes prompts from chat platforms (Telegram
 ## Commands
 
 ```bash
-npm run build          # Compile TypeScript to dist/
-npm run dev            # Run with ts-node (development)
-npm start              # Run compiled build
-npm run watch          # TypeScript watch mode
-npm run configure      # Interactive config setup
-npm run status         # Show current config
-npm run set-agent      # Set default coding agent
-npm run set-model      # Set default model
+npm run build              # Compile every workspace to dist/
+npm run dev -w codey-mac   # Run the Mac app with hot reload (the only way to run Codey)
 ```
 
 No test runner is configured.

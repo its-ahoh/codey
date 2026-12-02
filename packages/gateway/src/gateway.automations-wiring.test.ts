@@ -5,17 +5,17 @@ import * as path from 'path';
 import { Codey } from './gateway';
 import { AutomationStore } from './automations/store';
 
-// initAutomations is where the gateway hands the scheduler its folder, its
-// role and the old lock file. Run it for real, with only the turn stubbed.
+// initAutomations is where the gateway hands the scheduler its folder and
+// clears the old lock file. Run it for real, with only the turn stubbed.
 
 let home: string;
 let stop: (() => void) | undefined;
 
-function gatewayIn(role: 'daemon' | 'embedded' | undefined) {
+function startGateway() {
   const runAutomationTurn = vi.fn(async () => ({ output: 'ran' }));
   const logs: string[] = [];
   const gateway = Object.assign(Object.create(Codey.prototype), {
-    config: { automationRole: role },
+    config: {},
     codeyHome: () => home,
     logger: { info: (m: string) => logs.push(m), warn: () => {}, error: () => {} },
     runAutomationTurn,
@@ -62,31 +62,25 @@ afterEach(() => { stop?.(); stop = undefined; });
 describe('initAutomations', () => {
   it('keeps the schedule in <home>/agent-cron and fires a due automation', async () => {
     seedDueNow();
-    const { gateway, runAutomationTurn } = gatewayIn(undefined);
+    const { gateway, runAutomationTurn } = startGateway();
     await tickOnce(gateway);
     expect(runAutomationTurn).toHaveBeenCalled();
     expect(fs.existsSync(path.join(home, 'agent-cron'))).toBe(true);
   });
 
-  it('defaults to the daemon role, which keeps the old lock file alive', async () => {
-    const { gateway } = gatewayIn(undefined);
-    await tickOnce(gateway);
-    const lock = JSON.parse(fs.readFileSync(path.join(home, 'automation-scheduler.lock'), 'utf8'));
-    expect(lock).toMatchObject({ pid: process.pid, role: 'daemon' });
-  });
-
-  it('as the Mac app, yields to a live older daemon found in the old lock file', async () => {
+  it('removes the lock file left by a Codey that ran two gateways', async () => {
+    const lock = path.join(home, 'automation-scheduler.lock');
+    fs.writeFileSync(lock, JSON.stringify({ pid: 1, role: 'daemon', heartbeatAt: Date.now() }));
     seedDueNow();
-    fs.writeFileSync(path.join(home, 'automation-scheduler.lock'),
-      JSON.stringify({ pid: 1, role: 'daemon', heartbeatAt: Date.now() }));
-    const { gateway, runAutomationTurn } = gatewayIn('embedded');
+    const { gateway, runAutomationTurn } = startGateway();
     await tickOnce(gateway);
-    expect(runAutomationTurn).not.toHaveBeenCalled();
+    expect(fs.existsSync(lock)).toBe(false);
+    expect(runAutomationTurn).toHaveBeenCalled();
   });
 
   it('starts even when the schedule store cannot be opened', async () => {
     fs.writeFileSync(path.join(home, 'agent-cron'), 'a file where the folder should be');
-    const { gateway, logs } = gatewayIn('embedded');
+    const { gateway, logs } = startGateway();
     await settle(); // the first tick, started by initAutomations
     expect(logs.some(l => l.includes('tick failed'))).toBe(true);
     expect(gateway.automationEngine).toBeDefined();
