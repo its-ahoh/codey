@@ -7,14 +7,13 @@ import { codeyHome, readSecureJson, writeSecureJson } from './secure-file';
  *
  * `gateway.json` is the wrong home for a secret. It is world-readable by
  * default, watched, rewritten on every settings change, diffed, copied between
- * machines, pasted into bug reports, and — until the Router API work — served
- * over HTTP to anyone who could reach the port. It also has to stay readable,
+ * machines, pasted into bug reports, and was once served over HTTP to anyone
+ * who could reach the port. It also has to stay readable,
  * because everything else in it is ordinary configuration.
  *
  * So the split is by sensitivity, not by feature: non-secret metadata (key
  * name, base URL, purpose; channel enabled/disabled) stays in `gateway.json`,
- * and only the secret string moves here, to a `0600` file next to
- * `api-tokens.json`.
+ * and only the secret string moves here, to a `0600` file.
  *
  * Values are stored in plaintext. This is not a vault — it is the same
  * trust model as `~/.ssh/id_rsa` or `~/.aws/credentials`: readable by the user

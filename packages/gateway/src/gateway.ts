@@ -189,7 +189,12 @@ export function rebaseForFallbackAgent(
 const FALLBACK_REASON_MAX = 400;
 
 /** Shown instead of running a turn when the user has not picked an agent yet. */
-export const NO_AGENT_MESSAGE = 'No coding agent is set up yet. Pick one in Codey Settings → Agents (or run `npm run set-agent`), then try again.';
+/** Is a process with this pid running? (EPERM: yes, but not ours to signal.) */
+function pidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException)?.code === 'EPERM'; }
+}
+
+export const NO_AGENT_MESSAGE = 'No coding agent is set up yet. Pick one in Codey Settings → Agents, then try again.';
 
 /** One-line-ish explanation of why a run failed, for the fallback badge.
  *  Prefers `error` (the adapter's own diagnosis) over raw `output`. */
@@ -1925,11 +1930,30 @@ export class Codey {
     return process.env.CODEY_HOME ?? path.join(os.homedir(), '.codey');
   }
 
+  /**
+   * Codey versions that ran a standalone gateway kept this lock file. Nothing
+   * reads it now, so it is deleted. But if one of those gateways is still
+   * running, it schedules from its own clock and would run a slot beside this
+   * process: say so once, because only the user can stop it.
+   */
+  private clearOldSchedulerLock(file: string): void {
+    try {
+      const lock = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const beatAgo = Date.now() - Number(lock?.heartbeatAt);
+      const pid = lock?.pid;
+      if (Number.isInteger(pid) && pid > 0 && pid !== process.pid
+        && Math.abs(beatAgo) <= 90_000 && pidAlive(pid)) {
+        this.logger.warn(`[automations] an old Codey gateway (pid ${pid}) is still running. `
+          + 'Stop it, or scheduled automations may run twice.');
+      }
+    } catch { /* absent or unreadable */ }
+    try { fs.unlinkSync(file); } catch { /* not there */ }
+  }
+
   private initAutomations(): void {
     const base = this.codeyHome();
     this.automationStore = new AutomationStore(base);
-    // Left by Codey versions that ran two gateways on one home. Nothing reads it now.
-    try { fs.unlinkSync(path.join(base, 'automation-scheduler.lock')); } catch { /* not there */ }
+    this.clearOldSchedulerLock(path.join(base, 'automation-scheduler.lock'));
     this.automationEngine = new AutomationEngine({
       store: this.automationStore,
       scheduler: new AgentCronScheduler(
@@ -3301,7 +3325,7 @@ export class Codey {
       text: `📋 Current Settings\n\n` +
         `Agent: ${this.getDefaultAgent()}\n` +
         `Model: ${this.getEffectiveModel()}\n\n` +
-        `Configure via CLI: npm run configure`,
+        `Change these in the Codey app: Settings`,
     });
   }
 

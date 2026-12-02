@@ -13,7 +13,10 @@ npm run build              # Compile every workspace to dist/
 npm run dev -w codey-mac   # Run the Mac app with hot reload (the only way to run Codey)
 ```
 
-No test runner is configured.
+Tests run on Vitest. `npm test` runs every workspace's suite (`packages/core`,
+`packages/gateway`, `codey-mac`); target one with `npm test -w @codey/core`.
+`npm run lint` flags non-English characters in source and runs ESLint;
+`npm run typecheck` type-checks every workspace.
 
 ## Architecture
 
@@ -41,8 +44,6 @@ No test runner is configured.
 ## Configuration
 
 Gateway config: `gateway.json` (see `gateway.json.example`)
-
-Environment variables override config: `PORT`, `DEFAULT_AGENT`, `DEFAULT_MODEL`, `TELEGRAM_BOT_TOKEN`, `DISCORD_BOT_TOKEN`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_API_KEY`.
 
 ## TypeScript
 

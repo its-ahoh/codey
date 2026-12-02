@@ -5,8 +5,7 @@ import * as path from 'path';
 /**
  * Point CODEY_HOME at a throwaway directory for the whole suite.
  *
- * `SecretStore` and `ApiTokenStore` default to `~/.codey/`. A test that builds
- * one without an explicit path would otherwise read — and write — the
+ * `SecretStore` defaults to `~/.codey/`. A test that builds one without an explicit path would otherwise read — and write — the
  * developer's real credentials: a config fixture containing `sk-1` would be
  * "migrated" straight into their actual secret store.
  */
