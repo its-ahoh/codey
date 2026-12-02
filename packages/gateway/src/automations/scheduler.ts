@@ -70,6 +70,8 @@ export class AgentCronScheduler implements AutomationScheduler {
   private opened?: cron.Store;
   private closed = false;
   private lastClean = 0;
+  /** The dead-looking daemon heartbeat this process last gave one more tick. */
+  private doubted?: string;
 
   /**
    * `role` decides who takes due work when two gateways share one Codey home:
@@ -173,11 +175,8 @@ export class AgentCronScheduler implements AutomationScheduler {
     if (this.role === 'daemon') {
       this.store.setMeta(DAEMON_BEAT, now);
       this.writeLegacyLock(now);
-    } else {
-      const beat = Number(this.store.getMeta(DAEMON_BEAT));
-      if (beat && fresh(beat, now)) return []; // the daemon is alive: its work
-      const old = this.legacyLock ? readLegacyLock(this.legacyLock) : null;
-      if (old?.role === 'daemon' && fresh(old.heartbeatAt, now)) return []; // so is an older daemon
+    } else if (this.daemonHasIt(now)) {
+      return [];
     }
 
     const items: DueItem[] = [];
@@ -208,6 +207,30 @@ export class AgentCronScheduler implements AutomationScheduler {
       }
     }
     try { store.close(); } catch { /* already closed */ }
+  }
+
+  /** Embedded only: is the due work a daemon's to take? */
+  private daemonHasIt(now: number): boolean {
+    const beat = Number(this.store.getMeta(DAEMON_BEAT)) || 0;
+    if (beat && fresh(beat, now)) { this.doubted = undefined; return true; }
+
+    const lock = this.legacyLock ? readLegacyLock(this.legacyLock) : null;
+    const old = lock?.role === 'daemon' ? lock.heartbeatAt : 0;
+    if (old && fresh(old, now)) {
+      // An older daemon works from its own clock, not from these events, and
+      // will never take them. Drop them, or they pile up until it stops and
+      // then all arrive at once as slots that look missed.
+      this.doubted = undefined;
+      while (cron.takeEvents(this.store, AGENT, now).length) { /* dropped */ }
+      return true;
+    }
+
+    // A heartbeat that looks dead gets one more tick before this process takes
+    // over. After the Mac wakes from sleep every heartbeat is hours old, and
+    // whichever gateway ticks first would otherwise take the daemon's work.
+    const seen = `${beat}|${old}`;
+    if ((beat || old) && this.doubted !== seen) { this.doubted = seen; return true; }
+    return false;
   }
 
   private writeLegacyLock(now: number): void {

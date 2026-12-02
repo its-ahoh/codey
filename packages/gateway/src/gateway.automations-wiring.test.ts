@@ -34,15 +34,21 @@ async function tickOnce(gateway: any): Promise<void> {
   await settle();
 }
 
-/** An automation due in the current minute, in this machine's time zone. */
+/** An automation due now, in this machine's time zone. It has a slot for this
+ *  minute and one for the next, so a test that starts just before a minute
+ *  ends still finds one due. */
 function seedDueNow(): void {
   const d = new Date();
+  const next = new Date(d.getTime() + 60_000);
   new AutomationStore(home).create({
     name: 'wired', enabled: true,
     target: { kind: 'prompt', workspaceName: 'w' },
     brief: 'do it', params: {}, report: { notify: 'none' },
     schedule: {
-      slots: [{ hour: d.getHours(), minute: d.getMinutes() }],
+      slots: [
+        { hour: d.getHours(), minute: d.getMinutes() },
+        { hour: next.getHours(), minute: next.getMinutes() },
+      ],
       tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
     },
   }, Date.now());
@@ -58,7 +64,7 @@ describe('initAutomations', () => {
     seedDueNow();
     const { gateway, runAutomationTurn } = gatewayIn(undefined);
     await tickOnce(gateway);
-    expect(runAutomationTurn).toHaveBeenCalledTimes(1);
+    expect(runAutomationTurn).toHaveBeenCalled();
     expect(fs.existsSync(path.join(home, 'agent-cron'))).toBe(true);
   });
 

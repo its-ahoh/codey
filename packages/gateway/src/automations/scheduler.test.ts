@@ -132,6 +132,14 @@ describe('AgentCronScheduler store opening', () => {
     expect(await daemon.due(SH_9AM + 3600_000)).toEqual([]);
     const app = new AgentCronScheduler(dir, 'embedded');
     app.sync([automation('a')], [], SH_9AM - 60_000);
+    expect(await app.due(SH_9AM + 20_000)).toEqual([]); // one more tick for a heartbeat that looks dead
+    expect(await app.due(SH_9AM + 50_000)).toEqual([{ kind: 'run', automationId: 'a', dueAt: SH_9AM }]);
+    app.close();
+  });
+
+  it('takes over at once when there never was a daemon', async () => {
+    const app = new AgentCronScheduler(dir, 'embedded');
+    app.sync([automation('a')], [], SH_9AM - 60_000);
     expect(await app.due(SH_9AM + 20_000)).toEqual([{ kind: 'run', automationId: 'a', dueAt: SH_9AM }]);
     app.close();
   });
@@ -144,11 +152,17 @@ describe('a daemon and a Mac app of different Codey versions', () => {
 
   it('the app leaves due work to an older daemon that only keeps the lock file', async () => {
     const app = new AgentCronScheduler(path.join(dir, 'agent-cron'), 'embedded', undefined, lockOf());
-    app.sync([automation('a')], [], SH_9AM - 60_000);
+    const FIVE_PAST = SH_9AM + 5 * 60_000;
+    app.sync([
+      automation('a'),
+      automation('b', { schedule: { slots: [{ hour: 9, minute: 5 }], tz: 'Asia/Shanghai' } }),
+    ], [], SH_9AM - 60_000);
     writeLock('daemon', SH_9AM);
-    expect(await app.due(SH_9AM + 20_000)).toEqual([]);
-    // The old daemon is gone: its lock went stale.
-    expect(await app.due(SH_9AM + 20_000 + DAEMON_STALE_MS)).toEqual([{ kind: 'run', automationId: 'a', dueAt: SH_9AM }]);
+    expect(await app.due(SH_9AM + 20_000)).toEqual([]); // the old daemon runs 09:00 itself
+    // The old daemon is gone: its lock went stale. One more tick, then the app
+    // takes over. The 09:00 slot the old daemon handled does not come back.
+    expect(await app.due(FIVE_PAST + 10_000)).toEqual([]);
+    expect(await app.due(FIVE_PAST + 40_000)).toEqual([{ kind: 'run', automationId: 'b', dueAt: FIVE_PAST }]);
     app.close();
   });
 

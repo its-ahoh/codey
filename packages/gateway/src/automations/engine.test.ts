@@ -241,10 +241,61 @@ describe('tick', () => {
     await embedded.tick(); // the slot is due, but the daemon ticked a minute ago
     await settle();
     expect(deps.runTarget).not.toHaveBeenCalled();
-    now += DAEMON_STALE_MS; // no daemon tick since: it is gone
+    now += DAEMON_STALE_MS; // no daemon tick since: it looks gone
+    await embedded.tick();
+    await settle();
+    expect(deps.runTarget).not.toHaveBeenCalled(); // one more tick, in case it only slept
+    now += 30_000;
     await embedded.tick();
     await settle();
     expect(deps.runTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it('after the Mac wakes, the embedded gateway does not grab the work of a daemon that also just woke', async () => {
+    seed();
+    const daemon = makeEngine();
+    const embedded = makeEngine({ scheduler: scheduler('embedded') });
+    now = SH_9AM - 3600_000;
+    await daemon.tick();
+    await embedded.tick();
+    now = SH_9AM + 60_000; // asleep for an hour; the app's timer happens to go first
+    await embedded.tick();
+    await settle();
+    expect(deps.runTarget).not.toHaveBeenCalled();
+    await daemon.tick(); // the daemon's own first tick after waking
+    await settle();
+    expect(deps.runTarget).toHaveBeenCalledTimes(1);
+    now += 30_000;
+    await embedded.tick();
+    await settle();
+    expect(deps.runTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it('says a lasting tick failure once, and says when it is over', async () => {
+    vi.useFakeTimers();
+    try {
+      let broken = true;
+      const real = scheduler();
+      const engine = makeEngine({
+        scheduler: {
+          sync: (...args) => { if (broken) throw new Error('store will not open'); real.sync(...args); },
+          due: (t) => real.due(t),
+          close: () => real.close(),
+        },
+      });
+      engine.start(1000);
+      await vi.advanceTimersByTimeAsync(3500); // the first tick and three more
+      expect(logs.filter(l => l.includes('tick failed'))).toHaveLength(1);
+      broken = false;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(logs.filter(l => l.includes('tick works again'))).toHaveLength(1);
+      broken = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(logs.filter(l => l.includes('tick failed'))).toHaveLength(2);
+      engine.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('a daemon that stops hands over at once', async () => {

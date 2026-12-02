@@ -42,6 +42,8 @@ export class AutomationEngine {
   /** Per-process overlap guard only; a concurrent embedded-gateway runNow is accepted single-user risk (v1). */
   private active = new Set<string>();
   private stopped = false;
+  /** The failure the last tick ended with, so a lasting one is said once. */
+  private tickFailure?: string;
 
   constructor(private deps: EngineDeps) {}
 
@@ -52,9 +54,27 @@ export class AutomationEngine {
   start(tickMs: number = TICK_MS): void {
     if (this.timer) return;
     this.stopped = false;
-    this.timer = setInterval(() => { void this.tick().catch(err => this.log(`tick failed: ${err?.message}`)); }, tickMs);
+    this.timer = setInterval(() => this.runTick(), tickMs);
     this.timer.unref?.();
-    void this.tick().catch(err => this.log(`tick failed: ${err?.message}`));
+    this.runTick();
+  }
+
+  /** One timed tick. A fault that lasts (a schedule store that will not open)
+   *  would otherwise fill the log with the same line twice a minute. */
+  private runTick(): void {
+    void this.tick().then(
+      () => {
+        if (this.tickFailure === undefined) return;
+        this.tickFailure = undefined;
+        this.log('tick works again: scheduled automations are running');
+      },
+      (err) => {
+        const failure = String(err?.message ?? err);
+        if (failure === this.tickFailure) return;
+        this.tickFailure = failure;
+        this.log(`tick failed, scheduled automations are not running until it works again: ${failure}`);
+      },
+    );
   }
 
   stop(): void {
