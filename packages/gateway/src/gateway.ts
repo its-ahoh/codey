@@ -188,12 +188,14 @@ export function rebaseForFallbackAgent(
  *  stays in the gateway log; this only has to explain the fallback in a popup. */
 const FALLBACK_REASON_MAX = 400;
 
-/** Shown instead of running a turn when the user has not picked an agent yet. */
 /** Is a process with this pid running? (EPERM: yes, but not ours to signal.) */
 function pidAlive(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch (err) { return (err as NodeJS.ErrnoException)?.code === 'EPERM'; }
+  try { process.kill(pid, 0); return true; } catch (err) {
+    return err instanceof Error && 'code' in err && err.code === 'EPERM';
+  }
 }
 
+/** Shown instead of running a turn when the user has not picked an agent yet. */
 export const NO_AGENT_MESSAGE = 'No coding agent is set up yet. Pick one in Codey Settings → Agents, then try again.';
 
 /** One-line-ish explanation of why a run failed, for the fallback badge.

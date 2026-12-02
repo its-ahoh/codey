@@ -330,8 +330,8 @@ export class ApiServer {
       }
 
       // The helper's "Settings" menu item used to open `/config` in a browser,
-      // which both dumped every credential into the browser and now returns
-      // 401. It asks the app to open its own settings window instead.
+      // which dumped every credential into the browser. That endpoint is gone;
+      // ask the app to open its own settings window instead.
       if (url === '/voice/open-settings' && req.method === 'POST') {
         if (!this.onOpenSettings) {
           res.writeHead(503, { 'Content-Type': 'application/json' });
