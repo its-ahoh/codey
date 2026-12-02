@@ -1085,7 +1085,7 @@ function buildRuntimeConfig(json: any): any {
     advisor: json?.advisor ?? json?.dispatcher,
     aide: json?.aide,
     // The Mac app is a secondary surface: a standalone `codey-gateway` daemon
-    // (if running) owns the scheduler lease. Embedded yields to it instead of
+    // (if running) takes the due automations. Embedded yields to it instead of
     // racing for "who fires this automation".
     automationRole: 'embedded',
   }

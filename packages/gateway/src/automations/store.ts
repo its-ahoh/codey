@@ -20,7 +20,7 @@ const MAX_HISTORY_REWRITE = 500;
  * processes can still lose one side's field-level change (last-writer-wins
  * on the whole doc); the design accepts this — re-reading the file
  * immediately before every write keeps the race window to microseconds, and
- * the scheduler lease ensures only one process fires schedules.
+ * the scheduler hands each due slot to one process only.
  */
 export class AutomationStore {
   private readonly file: string;
