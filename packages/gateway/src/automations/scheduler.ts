@@ -4,6 +4,7 @@
 // every schedule slot is a cron timer in its own SQLite file, and a due timer
 // comes back as an event that exactly one Codey process takes. What runs, and
 // how, stays in engine.ts.
+import * as fs from 'fs';
 import * as cron from '@ahoh.tech/agent-cron';
 import { isScheduled } from '@codey/core';
 import type { Automation, AutomationScheduleSlot } from '@codey/core';
@@ -49,6 +50,22 @@ interface Wanted { name: string; kind: 'cron' | 'once'; spec?: string; tz?: stri
 const keyOf = (t: { name: string | null; spec?: string | null; tz?: string | null }): string =>
   `${t.name ?? ''}|${t.spec ?? ''}|${t.tz ?? ''}`;
 
+/** The lock file Codey used before agent-cron kept the schedule. */
+interface LegacyLock { pid: number; role: 'daemon' | 'embedded'; heartbeatAt: number }
+
+function readLegacyLock(file: string): LegacyLock | null {
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (typeof raw?.pid === 'number' && typeof raw?.heartbeatAt === 'number'
+      && (raw.role === 'daemon' || raw.role === 'embedded')) return raw;
+  } catch { /* absent or corrupt */ }
+  return null;
+}
+
+/** A heartbeat counts only close to now: one far in the future (the clock was
+ *  set back) must not keep a dead daemon alive. */
+const fresh = (beat: number, now: number): boolean => Math.abs(now - beat) <= DAEMON_STALE_MS;
+
 export class AgentCronScheduler implements AutomationScheduler {
   private opened?: cron.Store;
   private closed = false;
@@ -64,6 +81,14 @@ export class AgentCronScheduler implements AutomationScheduler {
     private readonly dir: string,
     private readonly role: 'daemon' | 'embedded',
     private readonly log: (msg: string) => void = () => {},
+    /**
+     * The lock file of Codey versions from before agent-cron. A daemon and a
+     * Mac app of different versions can share one Codey home for a while, and
+     * an old one knows nothing but this file. So the daemon keeps writing it
+     * (an old app then stands down), and the app also yields to a live daemon
+     * it finds there (an old daemon writes nothing else).
+     */
+    private readonly legacyLock?: string,
   ) {}
 
   /** Opened on first use, not in the constructor: a store that cannot be
@@ -141,9 +166,12 @@ export class AgentCronScheduler implements AutomationScheduler {
     }
     if (this.role === 'daemon') {
       this.store.setMeta(DAEMON_BEAT, now);
+      this.writeLegacyLock(now);
     } else {
       const beat = Number(this.store.getMeta(DAEMON_BEAT));
-      if (beat && now - beat <= DAEMON_STALE_MS) return []; // the daemon is alive: its work
+      if (beat && fresh(beat, now)) return []; // the daemon is alive: its work
+      const old = this.legacyLock ? readLegacyLock(this.legacyLock) : null;
+      if (old?.role === 'daemon' && fresh(old.heartbeatAt, now)) return []; // so is an older daemon
     }
 
     const items: DueItem[] = [];
@@ -169,7 +197,17 @@ export class AgentCronScheduler implements AutomationScheduler {
     // Let the Mac app's gateway take over at once, not after the stale window.
     if (this.role === 'daemon') {
       try { store.setMeta(DAEMON_BEAT, null); } catch { /* closing anyway */ }
+      if (this.legacyLock && readLegacyLock(this.legacyLock)?.pid === process.pid) {
+        try { fs.unlinkSync(this.legacyLock); } catch { /* already gone */ }
+      }
     }
     try { store.close(); } catch { /* already closed */ }
+  }
+
+  private writeLegacyLock(now: number): void {
+    if (!this.legacyLock) return;
+    try {
+      fs.writeFileSync(this.legacyLock, JSON.stringify({ pid: process.pid, role: 'daemon', heartbeatAt: now }));
+    } catch { /* only older Codey versions read it */ }
   }
 }

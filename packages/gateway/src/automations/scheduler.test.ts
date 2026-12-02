@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { Automation } from '@codey/core';
-import { AgentCronScheduler, slotCron } from './scheduler';
+import { AgentCronScheduler, DAEMON_STALE_MS, slotCron } from './scheduler';
 
 // 2026-07-02T09:00:00 Asia/Shanghai
 const SH_9AM = Date.UTC(2026, 6, 2, 1, 0, 0);
@@ -110,5 +110,50 @@ describe('AgentCronScheduler store opening', () => {
   it('closes cleanly when it was never opened', () => {
     expect(() => new AgentCronScheduler(path.join(dir, 'never'), 'daemon').close()).not.toThrow();
     expect(fs.existsSync(path.join(dir, 'never'))).toBe(false);
+  });
+
+  it('yields to a daemon whose heartbeat is close to now, not to one far in the future', async () => {
+    const daemon = new AgentCronScheduler(dir, 'daemon');
+    // The daemon beat with a clock that was later set back by an hour, then died.
+    expect(await daemon.due(SH_9AM + 3600_000)).toEqual([]);
+    const app = new AgentCronScheduler(dir, 'embedded');
+    app.sync([automation('a')], [], SH_9AM - 60_000);
+    expect(await app.due(SH_9AM + 20_000)).toEqual([{ kind: 'run', automationId: 'a', dueAt: SH_9AM }]);
+    app.close();
+  });
+});
+
+describe('a daemon and a Mac app of different Codey versions', () => {
+  const lockOf = () => path.join(dir, 'automation-scheduler.lock');
+  const writeLock = (role: string, heartbeatAt: number) =>
+    fs.writeFileSync(lockOf(), JSON.stringify({ pid: 1, role, heartbeatAt }));
+
+  it('the app leaves due work to an older daemon that only keeps the lock file', async () => {
+    const app = new AgentCronScheduler(path.join(dir, 'agent-cron'), 'embedded', undefined, lockOf());
+    app.sync([automation('a')], [], SH_9AM - 60_000);
+    writeLock('daemon', SH_9AM);
+    expect(await app.due(SH_9AM + 20_000)).toEqual([]);
+    // The old daemon is gone: its lock went stale.
+    expect(await app.due(SH_9AM + 20_000 + DAEMON_STALE_MS)).toEqual([{ kind: 'run', automationId: 'a', dueAt: SH_9AM }]);
+    app.close();
+  });
+
+  it('the app does not yield to a lock held by an app, or to a damaged lock', async () => {
+    const app = new AgentCronScheduler(path.join(dir, 'agent-cron'), 'embedded', undefined, lockOf());
+    app.sync([automation('a'), automation('b', { schedule: { slots: [{ hour: 9, minute: 1 }], tz: 'Asia/Shanghai' } })], [], SH_9AM - 60_000);
+    writeLock('embedded', SH_9AM);
+    expect(await app.due(SH_9AM + 20_000)).toEqual([{ kind: 'run', automationId: 'a', dueAt: SH_9AM }]);
+    fs.writeFileSync(lockOf(), '{not json');
+    expect(await app.due(SH_9AM + 80_000)).toEqual([{ kind: 'run', automationId: 'b', dueAt: SH_9AM + 60_000 }]);
+    app.close();
+  });
+
+  it('the daemon keeps the lock file so an older app stands down, and removes it on close', async () => {
+    writeLock('embedded', SH_9AM - 1000); // an older app holds it
+    const daemon = new AgentCronScheduler(path.join(dir, 'agent-cron'), 'daemon', undefined, lockOf());
+    await daemon.due(SH_9AM);
+    expect(JSON.parse(fs.readFileSync(lockOf(), 'utf8'))).toEqual({ pid: process.pid, role: 'daemon', heartbeatAt: SH_9AM });
+    daemon.close();
+    expect(fs.existsSync(lockOf())).toBe(false);
   });
 });

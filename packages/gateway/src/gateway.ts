@@ -1933,7 +1933,8 @@ export class Codey {
     this.automationEngine = new AutomationEngine({
       store: this.automationStore,
       scheduler: new AgentCronScheduler(
-        path.join(base, 'agent-cron'), role, (msg) => this.logger.info(`[automations] ${msg}`)),
+        path.join(base, 'agent-cron'), role, (msg) => this.logger.info(`[automations] ${msg}`),
+        path.join(base, 'automation-scheduler.lock')),
       runTarget: (a, runId) => this.runAutomationTurn(a, renderBrief(a.brief, a.params), { runId }),
       resumeTarget: (a, answer, runId) => this.runAutomationTurn(a, answer, { resume: true, runId }),
       report: (a, run) => this.deliverAutomationReport(a, run),
