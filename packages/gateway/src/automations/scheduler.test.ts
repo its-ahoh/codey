@@ -1,5 +1,5 @@
 // packages/gateway/src/automations/scheduler.test.ts
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -50,6 +50,20 @@ describe('AgentCronScheduler', () => {
     second.sync([automation('a')], [], SH_9AM - 1800_000);
     expect(await second.due(SH_9AM)).toEqual([{ kind: 'run', automationId: 'a', dueAt: SH_9AM }]);
     second.close();
+  });
+
+  it('takes the write lock only when the timers have to change', () => {
+    const s = new AgentCronScheduler(dir, 'daemon');
+    s.sync([automation('a')], [], SH_9AM - 3600_000);
+    const tx = vi.spyOn((s as any).store, 'tx');
+    s.sync([automation('a')], [], SH_9AM - 3000_000);
+    s.sync([automation('a')], [], SH_9AM - 2000_000);
+    expect(tx).not.toHaveBeenCalled();
+    s.sync([automation('a'), automation('b')], [], SH_9AM - 1000_000);
+    expect(tx).toHaveBeenCalledTimes(1);
+    s.sync([automation('b')], [], SH_9AM - 500_000);
+    expect(tx).toHaveBeenCalledTimes(2);
+    s.close();
   });
 
   it('returns a parked run when its answer window closes, and not if it was answered first', async () => {

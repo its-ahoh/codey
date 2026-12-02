@@ -41,6 +41,7 @@ export class AutomationEngine {
   private timer?: NodeJS.Timeout;
   /** Per-process overlap guard only; a concurrent embedded-gateway runNow is accepted single-user risk (v1). */
   private active = new Set<string>();
+  private stopped = false;
 
   constructor(private deps: EngineDeps) {}
 
@@ -50,6 +51,7 @@ export class AutomationEngine {
 
   start(tickMs: number = TICK_MS): void {
     if (this.timer) return;
+    this.stopped = false;
     this.timer = setInterval(() => { void this.tick().catch(err => this.log(`tick failed: ${err?.message}`)); }, tickMs);
     this.timer.unref?.();
     void this.tick().catch(err => this.log(`tick failed: ${err?.message}`));
@@ -57,14 +59,27 @@ export class AutomationEngine {
 
   stop(): void {
     if (this.timer) { clearInterval(this.timer); this.timer = undefined; }
+    this.stopped = true;
     this.deps.scheduler.close();
   }
 
   async tick(): Promise<void> {
+    if (this.stopped) return;
     const now = this.now();
     const automations = this.deps.store.list();
     this.deps.scheduler.sync(automations, this.parkedRuns(automations), now);
-    for (const item of await this.deps.scheduler.due(now)) {
+    let items: DueItem[];
+    try {
+      items = await this.deps.scheduler.due(now);
+    } catch (err) {
+      // stop() closed the scheduler while this tick was waiting on it. Nothing
+      // was taken, so whatever is due stays there for the next Codey process.
+      if (this.stopped) return;
+      throw err;
+    }
+    // Taken items are this process's alone: fire them even if stop() came in
+    // meanwhile, or nobody ever would.
+    for (const item of items) {
       // One bad item must not drop the rest of the batch: each was handed to
       // this process only, so nobody else will pick it up.
       try {
@@ -95,8 +110,10 @@ export class AutomationEngine {
     // A timer that was removed and added again inside one minute (disable,
     // then enable) comes due a second time for the slot that already ran.
     if (a.lastFiredAt !== undefined && a.lastFiredAt >= item.dueAt) return;
-    // Record the slot BEFORE running so a crash mid-run can't re-fire it.
-    this.deps.store.recordLastFired(a.id, now);
+    // Record the slot BEFORE running so a crash mid-run can't re-fire it. The
+    // slot's own time, not the time of this late start: a second slot that
+    // came due in between is a different slot, not a repeat of this one.
+    this.deps.store.recordLastFired(a.id, item.dueAt);
     void this.runNow(a.id, 'schedule').catch(err => this.log(`scheduled run failed: ${err?.message}`));
   }
 

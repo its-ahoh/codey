@@ -131,6 +131,53 @@ describe('tick', () => {
     expect(store.listRuns(a.id)).toHaveLength(2);
   });
 
+  it('a late start does not mistake a second slot for a repeat of the first', async () => {
+    const a = seed({ schedule: { slots: [{ hour: 9, minute: 0 }, { hour: 9, minute: 2 }], tz: 'Asia/Shanghai' } });
+    const engine = makeEngine();
+    now = SH_9AM - 3600_000;
+    await engine.tick();
+    now = SH_9AM + 3 * 60_000; // both slots came due while nothing ticked
+    await engine.tick();
+    await settle();
+    // One run for the pair (runs never overlap), and the skip is said out loud.
+    expect(deps.runTarget).toHaveBeenCalledTimes(1);
+    expect(logs.some(l => l.includes('previous run still active'))).toBe(true);
+    expect(store.get(a.id)!.lastFiredAt).toBe(SH_9AM + 2 * 60_000);
+  });
+
+  it('stop() while a tick waits on the scheduler ends quietly and takes nothing', async () => {
+    seed();
+    const real = scheduler();
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    const engine = makeEngine({
+      scheduler: {
+        sync: (...args) => real.sync(...args),
+        due: async (t) => { await gate; return real.due(t); },
+        close: () => real.close(),
+      },
+    });
+    const ticking = engine.tick();
+    engine.stop();
+    release();
+    await expect(ticking).resolves.toBeUndefined();
+    expect(deps.runTarget).not.toHaveBeenCalled();
+    // The slot is still there for the next Codey process.
+    const next = makeEngine({ scheduler: scheduler() });
+    now += 20_000;
+    await next.tick();
+    await settle();
+    expect(deps.runTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it('does nothing after stop()', async () => {
+    seed();
+    const engine = makeEngine();
+    engine.stop();
+    await engine.tick();
+    expect(deps.runTarget).not.toHaveBeenCalled();
+  });
+
   it('does not fire a slot twice when the schedule is switched off and on inside its minute', async () => {
     const a = seed();
     const engine = makeEngine();

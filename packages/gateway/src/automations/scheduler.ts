@@ -136,6 +136,12 @@ export class AgentCronScheduler implements AutomationScheduler {
       wanted.set(keyOf(w), w);
     }
 
+    // Nearly every tick finds the timers already right. Look first without
+    // the write lock, so two gateways on one home do not queue up for it
+    // twice a minute for nothing.
+    const keys = cron.listTimers(this.store, { agent: AGENT }).map(keyOf);
+    if (keys.length === wanted.size && new Set(keys).size === keys.length && keys.every(k => wanted.has(k))) return;
+
     // One transaction: two gateways syncing at the same moment must not both
     // add the same timer, or its slot would fire twice.
     this.store.tx(() => {
