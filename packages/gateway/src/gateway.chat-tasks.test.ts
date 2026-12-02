@@ -600,3 +600,33 @@ it('expires a persisted interaction whose parallel run no longer exists', async 
   expect(manager.get(chat.id)?.messages.find(m => m.id === 'stale')?.botInteraction?.status).toBe('cancelled');
   expect(events[0].type).toBe('bot_interaction');
 });
+
+describe('Always use a worktree setting', () => {
+  // Just the ConfigManager reads a plain chat turn makes.
+  const forceWorktreeOn = (gateway: Codey) => Object.assign(gateway, {
+    configManager: { getForceWorktree: () => true, getTeams: () => ({}), getSkillsConfig: () => undefined },
+  });
+
+  it('tells a shared-checkout chat to stay put while the setting is off', async () => {
+    const { calls, send } = setup();
+    await send('Fix the header', null);
+    expect(calls[0].prompt).toContain('do not create a worktree on your own initiative');
+  });
+
+  it('tells a shared-checkout chat to make its own worktree while the setting is on', async () => {
+    const { gateway, calls, send } = setup();
+    forceWorktreeOn(gateway);
+    await send('Fix the header', null);
+    expect(calls[0].prompt).toContain('before you create, edit or delete any file');
+    expect(calls[0].prompt).not.toContain('on your own initiative');
+  });
+
+  it('reads the setting on every turn, so a resumed session follows a change', async () => {
+    const { gateway, calls, send } = setup();
+    await send('Fix the header', null);
+    forceWorktreeOn(gateway);
+    await send('Now the footer', null);
+    expect(calls[1].resumeSessionId).toBeDefined();
+    expect(calls[1].prompt).toContain('before you create, edit or delete any file');
+  });
+});
