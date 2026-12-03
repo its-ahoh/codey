@@ -9,17 +9,14 @@ Codey — a TypeScript gateway that routes prompts from chat platforms (Telegram
 ## Commands
 
 ```bash
-npm run build          # Compile TypeScript to dist/
-npm run dev            # Run with ts-node (development)
-npm start              # Run compiled build
-npm run watch          # TypeScript watch mode
-npm run configure      # Interactive config setup
-npm run status         # Show current config
-npm run set-agent      # Set default coding agent
-npm run set-model      # Set default model
+npm run build              # Compile every workspace to dist/
+npm run dev -w codey-mac   # Run the Mac app with hot reload (the only way to run Codey)
 ```
 
-No test runner is configured.
+Tests run on Vitest. `npm test` runs every workspace's suite (`packages/core`,
+`packages/gateway`, `codey-mac`); target one with `npm test -w @codey/core`.
+`npm run lint` flags non-English characters in source and runs ESLint;
+`npm run typecheck` type-checks every workspace.
 
 ## Architecture
 
@@ -47,8 +44,6 @@ No test runner is configured.
 ## Configuration
 
 Gateway config: `gateway.json` (see `gateway.json.example`)
-
-Environment variables override config: `PORT`, `DEFAULT_AGENT`, `DEFAULT_MODEL`, `TELEGRAM_BOT_TOKEN`, `DISCORD_BOT_TOKEN`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_API_KEY`.
 
 ## TypeScript
 

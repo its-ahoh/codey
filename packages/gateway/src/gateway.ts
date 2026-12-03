@@ -24,7 +24,7 @@ import { closeSandbox, openSandbox, sandboxLogLine, SandboxOps } from './automat
 import { formatRunSummary } from './automations/report';
 import { formatRunLogEvent } from './automations/run-log';
 import { ConfigManager, ResolvedVoiceTtsSettings } from './config';
-import { TelegramHandler, DiscordHandler, IMessageHandler, TuiHandler, VoiceChannelHandler, ChannelHandler } from './channels';
+import { TelegramHandler, DiscordHandler, IMessageHandler, VoiceChannelHandler, ChannelHandler } from './channels';
 import { synthesizeSpeech } from './voice-tts';
 import { runTextCompletion, streamTextCompletion, canRunDirectly } from './text-completion';
 import { AgentFactory, authRequiredHint, isThinkingEffort } from '@codey/core';
@@ -188,8 +188,15 @@ export function rebaseForFallbackAgent(
  *  stays in the gateway log; this only has to explain the fallback in a popup. */
 const FALLBACK_REASON_MAX = 400;
 
+/** Is a process with this pid running? (EPERM: yes, but not ours to signal.) */
+function pidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (err) {
+    return err instanceof Error && 'code' in err && err.code === 'EPERM';
+  }
+}
+
 /** Shown instead of running a turn when the user has not picked an agent yet. */
-export const NO_AGENT_MESSAGE = 'No coding agent is set up yet. Pick one in Codey Settings → Agents (or run `npm run set-agent`), then try again.';
+export const NO_AGENT_MESSAGE = 'No coding agent is set up yet. Pick one in Codey Settings → Agents, then try again.';
 
 /** One-line-ish explanation of why a run failed, for the fallback badge.
  *  Prefers `error` (the adapter's own diagnosis) over raw `output`. */
@@ -394,7 +401,6 @@ export class Codey {
   private messagesProcessed = 0;
   private errors = 0;
   private startTime = Date.now();
-  private tuiMode = false;
   private workingDir: string = process.cwd();
   /** Last spoken acknowledgement, so the next turn draws a different one. */
   private lastVoiceAck?: string;
@@ -1926,15 +1932,34 @@ export class Codey {
     return process.env.CODEY_HOME ?? path.join(os.homedir(), '.codey');
   }
 
+  /**
+   * Codey versions that ran a standalone gateway kept this lock file. Nothing
+   * reads it now, so it is deleted. But if one of those gateways is still
+   * running, it schedules from its own clock and would run a slot beside this
+   * process: say so once, because only the user can stop it.
+   */
+  private clearOldSchedulerLock(file: string): void {
+    try {
+      const lock = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const beatAgo = Date.now() - Number(lock?.heartbeatAt);
+      const pid = lock?.pid;
+      if (Number.isInteger(pid) && pid > 0 && pid !== process.pid
+        && Math.abs(beatAgo) <= 90_000 && pidAlive(pid)) {
+        this.logger.warn(`[automations] an old Codey gateway (pid ${pid}) is still running. `
+          + 'Stop it, or scheduled automations may run twice.');
+      }
+    } catch { /* absent or unreadable */ }
+    try { fs.unlinkSync(file); } catch { /* not there */ }
+  }
+
   private initAutomations(): void {
     const base = this.codeyHome();
     this.automationStore = new AutomationStore(base);
-    const role = this.config.automationRole ?? 'daemon';
+    this.clearOldSchedulerLock(path.join(base, 'automation-scheduler.lock'));
     this.automationEngine = new AutomationEngine({
       store: this.automationStore,
       scheduler: new AgentCronScheduler(
-        path.join(base, 'agent-cron'), role, (msg) => this.logger.info(`[automations] ${msg}`),
-        path.join(base, 'automation-scheduler.lock')),
+        path.join(base, 'agent-cron'), (msg) => this.logger.info(`[automations] ${msg}`)),
       runTarget: (a, runId) => this.runAutomationTurn(a, renderBrief(a.brief, a.params), { runId }),
       resumeTarget: (a, answer, runId) => this.runAutomationTurn(a, answer, { resume: true, runId }),
       report: (a, run) => this.deliverAutomationReport(a, run),
@@ -1976,10 +2001,9 @@ export class Codey {
 
   /** The hidden system chat an automation executes in (created lazily). */
   private async ensureAutomationChat(a: Automation): Promise<string> {
-    // Automation chats are shared across the daemon and embedded gateways;
-    // the in-memory cache may be stale (e.g. the Mac app created the chat
-    // after this daemon booted). Re-read from disk before deciding the chat
-    // is missing — otherwise we'd create a duplicate and clobber a.chatId.
+    // Re-read from disk before deciding the chat is missing: a second Codey
+    // process on the same home (a dev build beside the installed app) may have
+    // created it, and we'd otherwise create a duplicate and clobber a.chatId.
     if (a.chatId) this.chatManager.reload(a.chatId);
     if (a.chatId && this.chatManager.get(a.chatId)) return a.chatId;
     const selection = a.target.kind === 'team'
@@ -2003,11 +2027,10 @@ export class Codey {
    * Resume is the same call — sendToChat's pendingTeam continuation handles it.
    */
   private async runAutomationTurn(a: Automation, text: string, opts?: { resume?: boolean; runId?: string }): Promise<TargetResult> {
-    // Automation chats are shared across the daemon and embedded gateways;
-    // the in-memory cache may be stale. Refresh before the pendingTeam
-    // handling below — an embedded process resuming a daemon-parked run must
-    // see the daemon-persisted pendingTeam, or the answer would be dispatched
-    // as a fresh team task (and its persist would clobber the daemon's file).
+    // Refresh before the pendingTeam handling below: if another Codey process
+    // on the same home parked this run, its pendingTeam is only on disk. Without
+    // it the answer would be dispatched as a fresh team task (and its persist
+    // would clobber the parked state).
     if (a.chatId) this.chatManager.reload(a.chatId);
     const chatId = await this.ensureAutomationChat(a);
     // Fresh runs must not inherit a stale pendingTeam: the engine can mark a
@@ -2363,33 +2386,6 @@ export class Codey {
     }
   }
 
-  async setWorkingDir(dir: string): Promise<void> {
-    this.workingDir = dir;
-    const ws = await this.workspaceManager.findOrCreateByDir(dir);
-    this.resetSession();
-    this.logger.info(`Workspace for ${dir}: ${ws}`);
-  }
-
-  async startTui(): Promise<void> {
-    this.startTime = Date.now();
-    this.tuiMode = true;
-    this.logger.info('Starting Codey in TUI mode...');
-
-    await this.workspaceManager.load();
-    if (this.workingDir === process.cwd()) {
-      this.workingDir = this.workspaceManager.getWorkingDir();
-    }
-    this.logger.setLogFile(this.workspaceManager.getLogPath());
-    this.logger.setErrorLogFile(this.workspaceManager.getErrorLogPath());
-
-    const handler = new TuiHandler();
-    handler.onMessage(this.handleMessage.bind(this));
-    await handler.start();
-    this.handlers.set('tui', handler);
-
-    this.logger.info('TUI mode active');
-  }
-
   async stop(): Promise<void> {
     this.logger.info('Stopping...');
     if (this.conversationCleanupInterval) {
@@ -2692,11 +2688,10 @@ export class Codey {
 
     // Queue key: prefer the Codey chat id; fall back to the channel-derived id
     // so non-paired channels and Mac users still get per-conversation serialization.
-    // Note: 'tui' is mapped to 'mac' for queueing purposes (Surface doesn't know 'tui').
     const queueKey = codeyChatId ?? `${channel}-${chatId}`;
 
     this.turnQueue.submit(queueKey, {
-      surface: (channel === 'tui' ? 'mac' : channel) as Surface,
+      surface: channel as Surface,
       text: parsed.prompt ?? '',
       userId,
       timestamp: Date.now(),
@@ -2775,9 +2770,7 @@ export class Codey {
       prompt: p.prompt,
       agent,
       model: parsed.model || this.getDefaultModelConfig(agent),
-      timeout: this.tuiMode ? 1800000 : undefined, // 30 min for TUI
-      interactive: this.tuiMode,
-      skipPermissions: !this.tuiMode && this.getSkipPermissions(),
+      skipPermissions: this.getSkipPermissions(),
       onStream: onStream ? (text: string) => { streamed.active = true; onStream(text); } : undefined,
       context: { workingDir: this.workingDir },
       browserTools: true,
@@ -3225,7 +3218,7 @@ export class Codey {
         chatId,
         channel,
         text: `Model override is set per-session. Your next prompt will use: ${model}\n\n` +
-          `To change default model permanently, use: /config set-model ${model}`,
+          `To change the default model permanently, use the Codey app: Settings`,
       });
     } else {
       await this.sendResponse({
@@ -3334,7 +3327,7 @@ export class Codey {
       text: `📋 Current Settings\n\n` +
         `Agent: ${this.getDefaultAgent()}\n` +
         `Model: ${this.getEffectiveModel()}\n\n` +
-        `Configure via CLI: npm run configure`,
+        `Change these in the Codey app: Settings`,
     });
   }
 
@@ -4145,8 +4138,7 @@ Example: /model gpt-4.1 write a Python script`;
       modelConfig,
       buildBootstrapPrompt,
       onStream,
-      interactive: this.tuiMode,
-      skipPermissions: !this.tuiMode && this.getSkipPermissions(),
+      skipPermissions: this.getSkipPermissions(),
     });
 
 
@@ -4529,8 +4521,7 @@ Example: /model gpt-4.1 write a Python script`;
         buildBootstrapPrompt: () => this.wrapPromptWithMemory(prompt, task, botName, !!memoryChat?.botChat, memoryChat?.workspaceName, workingDir),
         onStream,
         onThinking,
-        interactive: this.tuiMode,
-        skipPermissions: !this.tuiMode && this.getSkipPermissions(),
+        skipPermissions: this.getSkipPermissions(),
       });
       return response.success
         ? { success: true, output: response.output, thinking: response.thinking || undefined, fallback: response.fallback }
@@ -4747,8 +4738,7 @@ Example: /model gpt-4.1 write a Python script`;
         onThinking: onThinking ?? ((text: string) => emitter.onThinking(text, 0)),
         signal,
         workingDir: resumedChat ? this.resolveChatWorkingDir(resumedChat) : undefined,
-        interactive: this.tuiMode,
-        skipPermissions: !this.tuiMode && this.getSkipPermissions(),
+        skipPermissions: this.getSkipPermissions(),
       });
       return response.success
         ? { success: true, output: response.output, thinking: response.thinking || undefined, fallback: response.fallback }

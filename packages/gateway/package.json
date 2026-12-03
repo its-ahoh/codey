@@ -2,33 +2,19 @@
   "name": "@codey/gateway",
   "version": "0.14.6",
   "license": "MIT",
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
-  "bin": {
-    "codey": "dist/index.js"
-  },
+  "main": "dist/gateway.js",
+  "types": "dist/gateway.d.ts",
   "scripts": {
-    "build": "tsc",
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "start": "cd ../.. && node packages/gateway/dist/index.js",
-    "dev": "cd ../.. && ts-node packages/gateway/src/index.ts",
-    "watch": "tsc --watch",
-    "configure": "cd ../.. && ts-node packages/gateway/src/index.ts configure",
-    "status": "cd ../.. && ts-node packages/gateway/src/index.ts status",
-    "set-agent": "cd ../.. && ts-node packages/gateway/src/index.ts set-agent",
-    "set-model": "cd ../.. && ts-node packages/gateway/src/index.ts set-model",
-    "tui": "cd ../.. && ts-node packages/gateway/src/index.ts tui",
-    "api-token": "cd ../.. && ts-node packages/gateway/src/index.ts api-token"
+    "watch": "tsc --watch"
   },
   "dependencies": {
     "@ahoh.tech/agent-cron": "^0.2.0",
     "@codey/core": "*",
     "better-sqlite3": "^12.10.0",
     "discord.js": "^14.0.0",
-    "dotenv": "^16.0.0",
-    "marked": "^15.0.12",
-    "marked-terminal": "^7.3.0",
     "node-telegram-bot-api": "^0.64.0",
     "undici": "^5.28.0"
   },

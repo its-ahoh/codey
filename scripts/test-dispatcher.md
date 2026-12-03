@@ -22,7 +22,7 @@ Workspace `./workspaces/test/workspace.json`:
 
 `gateway.json` should have a `dispatcher` block configured (see `gateway.json.example`).
 
-Run `npm run dev`, switch to workspace `test`, then exercise each case below.
+Run `npm run dev -w codey-mac`, switch to workspace `test`, then exercise each case below.
 
 ## Cases
 

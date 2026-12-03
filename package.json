@@ -16,25 +16,17 @@
     "codey-mac"
   ],
   "scripts": {
-    "build": "npm run build -ws --if-present",
-    "test": "npm run test -ws --if-present",
-    "typecheck": "npm run typecheck -ws --if-present",
+    "build": "npm run build --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "node scripts/check-non-english.mjs && eslint .",
     "lint:text": "node scripts/check-non-english.mjs",
     "lint:fix": "eslint . --fix",
     "verify": "npm run lint && npm run typecheck && npm run test",
     "build:core": "npm run build -w @codey/core",
     "build:gateway": "npm run build -w @codey/gateway",
-    "dev": "npm run dev -w @codey/gateway",
-    "start": "npm run start -w @codey/gateway",
-    "configure": "npm run configure -w @codey/gateway",
-    "status": "npm run status -w @codey/gateway",
-    "set-agent": "npm run set-agent -w @codey/gateway",
-    "set-model": "npm run set-model -w @codey/gateway",
-    "tui": "npm run tui -w @codey/gateway",
     "verify-bots": "npm run build && ts-node scripts/verify-bots.ts",
-    "verify-gateway": "npm run build && ts-node scripts/verify-gateway.ts",
-    "api-token": "npm run api-token -w @codey/gateway --"
+    "verify-gateway": "npm run build && ts-node scripts/verify-gateway.ts"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

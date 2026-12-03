@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { AutomationEngine, LATE_GRACE_MS, OUTPUT_CAP, PARKED_TTL_MS, type EngineDeps } from './engine';
 import { AutomationStore } from './store';
-import { AgentCronScheduler, DAEMON_STALE_MS } from './scheduler';
+import { AgentCronScheduler } from './scheduler';
 import type { Automation, AutomationEvent } from '@codey/core';
 
 // 2026-07-02T09:00:00 Asia/Shanghai
@@ -18,8 +18,8 @@ let deps: EngineDeps;
 let now: number;
 
 const logs: string[] = [];
-const scheduler = (role: 'daemon' | 'embedded' = 'daemon') =>
-  new AgentCronScheduler(path.join(dir, 'agent-cron'), role, msg => logs.push(msg));
+const scheduler = () =>
+  new AgentCronScheduler(path.join(dir, 'agent-cron'), msg => logs.push(msg));
 
 const makeEngine = (over: Partial<EngineDeps> = {}) =>
   new AutomationEngine({ ...deps, ...over });
@@ -223,50 +223,10 @@ describe('tick', () => {
     expect(deps.runTarget).toHaveBeenCalledTimes(1);
   });
 
-  it('two gateways on one Codey home fire a slot once', async () => {
+  it('two schedulers on one Codey home fire a slot once', async () => {
     seed();
     const other = makeEngine({ scheduler: scheduler() });
     await Promise.all([makeEngine().tick(), other.tick()]);
-    await settle();
-    expect(deps.runTarget).toHaveBeenCalledTimes(1);
-  });
-
-  it('an embedded gateway leaves due work to a live daemon, and takes over when it is gone', async () => {
-    seed();
-    const daemon = makeEngine();
-    const embedded = makeEngine({ scheduler: scheduler('embedded') });
-    now -= 60_000; // 08:59: the daemon is seen alive, nothing due
-    await daemon.tick();
-    now += 60_000;
-    await embedded.tick(); // the slot is due, but the daemon ticked a minute ago
-    await settle();
-    expect(deps.runTarget).not.toHaveBeenCalled();
-    now += DAEMON_STALE_MS; // no daemon tick since: it looks gone
-    await embedded.tick();
-    await settle();
-    expect(deps.runTarget).not.toHaveBeenCalled(); // one more tick, in case it only slept
-    now += 30_000;
-    await embedded.tick();
-    await settle();
-    expect(deps.runTarget).toHaveBeenCalledTimes(1);
-  });
-
-  it('after the Mac wakes, the embedded gateway does not grab the work of a daemon that also just woke', async () => {
-    seed();
-    const daemon = makeEngine();
-    const embedded = makeEngine({ scheduler: scheduler('embedded') });
-    now = SH_9AM - 3600_000;
-    await daemon.tick();
-    await embedded.tick();
-    now = SH_9AM + 60_000; // asleep for an hour; the app's timer happens to go first
-    await embedded.tick();
-    await settle();
-    expect(deps.runTarget).not.toHaveBeenCalled();
-    await daemon.tick(); // the daemon's own first tick after waking
-    await settle();
-    expect(deps.runTarget).toHaveBeenCalledTimes(1);
-    now += 30_000;
-    await embedded.tick();
     await settle();
     expect(deps.runTarget).toHaveBeenCalledTimes(1);
   });
@@ -296,19 +256,6 @@ describe('tick', () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it('a daemon that stops hands over at once', async () => {
-    seed();
-    const daemon = makeEngine();
-    const embedded = makeEngine({ scheduler: scheduler('embedded') });
-    now -= 60_000;
-    await daemon.tick();
-    daemon.stop();
-    now += 60_000;
-    await embedded.tick();
-    await settle();
-    expect(deps.runTarget).toHaveBeenCalledTimes(1);
   });
 });
 

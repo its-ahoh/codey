@@ -80,7 +80,9 @@ Release builds are signed and notarized, and they update themselves.
 
 ## Quick Start
 
-You need Node.js 24.12 or newer and at least one agent CLI. This is a monorepo with three workspaces: `@codey/core`, `@codey/gateway`, and `codey-mac`.
+Codey runs as a macOS app. The gateway lives inside the app: there is no separate server to start, and quitting the app stops chat bots and scheduled automations.
+
+To build from source you need a Mac, Node.js 24.12 or newer and at least one agent CLI. This is a monorepo with three workspaces: `@codey/core`, `@codey/gateway`, and `codey-mac`.
 
 ```bash
 # Install dependencies (all workspaces)
@@ -89,22 +91,17 @@ npm install
 # Build everything
 npm run build
 
-# Copy config template
+# Copy config template (optional; Settings in the app writes this file too)
 cp gateway.json.example gateway.json
 
-# Configure (optional)
-npm run configure
+# Run the app with hot reload
+npm run dev -w codey-mac
 
-# Start the gateway
-npm start
+# Or produce a DMG in codey-mac/release/
+npm run build:mac -w codey-mac
 ```
 
-To run the macOS app in development:
-
-```bash
-npm run dev -w codey-mac        # dev with hot reload
-npm run build:mac -w codey-mac  # produce a DMG in codey-mac/release/
-```
+Set the default agent and model, channels, and API keys in the app's Settings.
 
 ## Configuration
 
@@ -294,18 +291,17 @@ The gateway exposes health endpoints on `port + 1`:
 - `GET /metrics` - Prometheus-style metrics
 - `GET /ready` - Readiness check
 
-## CLI Commands
+## Development Commands
 
 ```bash
-npm run configure              # Interactive configuration
-npm run status                 # Show config
-npm run set-agent claude-code  # Set default coding agent
-npm run set-model              # Set default model
-npm run tui                    # Launch terminal UI
 npm run build                  # Build all workspaces
+npm run dev -w codey-mac       # Run the app with hot reload
+npm test                       # Run all unit tests
+npm run lint                   # Lint
+npm run typecheck              # Type-check all workspaces
 ```
 
-For everything else, use the macOS app's Settings or edit `gateway.json`. Secrets belong in Settings, not in that file.
+To configure Codey, use the macOS app's Settings or edit `gateway.json`. Secrets belong in Settings, not in that file.
 
 ## Project Structure
 
@@ -314,14 +310,13 @@ packages/
 ├── core/                # Shared types, agents, workspace + bot managers
 │   └── src/
 │       └── agents/      # Coding agent adapters (claude-code, opencode, codex, pi)
-└── gateway/             # Gateway server and channels
+└── gateway/             # Gateway (runs inside the Mac app) and channels
     └── src/
         ├── channels/    # Chat platform handlers (telegram, discord, imessage)
         ├── config.ts
         ├── gateway.ts
         ├── health.ts
-        ├── logger.ts
-        └── index.ts
+        └── logger.ts
 codey-mac/               # macOS app (Electron + React)
 ├── electron/            # Main + preload processes
 └── src/                 # Renderer (React UI)
@@ -363,7 +358,7 @@ Only for what you use. If your agent CLI is already authenticated (e.g. a Claude
 Codey itself is local — the gateway, the macOS app, and the voice helper all run on your machine. Your code goes wherever your chosen agent CLI already sends it, and nowhere else. On-device WhisperKit keeps voice local too.
 
 **Which platforms are supported?**
-The gateway is Node.js and runs anywhere Node does; the desktop app and voice input are macOS-only today.
+macOS only. Codey runs as the Mac app, and the gateway is part of it.
 
 **Can I use it from my phone?**
 Yes — connect Telegram, Discord, or iMessage (scan a QR code to pair) and send prompts to the same workspaces from anywhere.

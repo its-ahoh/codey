@@ -113,6 +113,10 @@ Linux、容器里；Keychain 只有 macOS，而且需要已解锁的登录会话
 
 #### CLI
 
+> 2026-12-01 更新：独立 gateway 和命令行工具已移除，下面的 `api-token` 命令不再存在。
+> token 相关代码（`api-tokens.ts`、`/config` 路由、`/v1/` 的鉴权）也已从 `main` 删除，
+> HTTP 服务固定只监听 `127.0.0.1`。完整功能仍在 `router-api` 分支上。
+
 ```bash
 npm run api-token -- create <name>   # 生成，打印一次明文
 npm run api-token -- list            # 只列 id / name / 时间
