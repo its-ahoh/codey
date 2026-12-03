@@ -3218,7 +3218,7 @@ export class Codey {
         chatId,
         channel,
         text: `Model override is set per-session. Your next prompt will use: ${model}\n\n` +
-          `To change default model permanently, use: /config set-model ${model}`,
+          `To change the default model permanently, use the Codey app: Settings`,
       });
     } else {
       await this.sendResponse({
