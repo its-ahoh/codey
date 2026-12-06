@@ -1,30 +1,9 @@
 import * as http from 'http';
-import { ConfigManager, stripSecrets } from './config';
-import { ApiTokenStore, parseBearer } from './api-tokens';
+import { ConfigManager } from './config';
 import { VoiceConverseEvent, needsPolish } from '@codey/core';
 
-/**
- * Endpoints that require a bearer token.
- *
- * `/config` serves the whole gateway configuration and used to be readable,
- * and writable, by anyone who could reach the port. It is now behind a token
- * AND has its secrets redacted — the credentials themselves live in the 0600
- * secret store and are never served. `/health`, `/metrics` and `/ready` stay
- * open: they are what process supervisors poll, and expose only counters.
- *
- * `/voice/*` is not listed because it has its own guard (no-Origin native
- * clients only) and is called by the Swift helper, which has no way to hold a
- * token yet.
- *
- * `/v1/*` is reserved for the Router API, which currently lives on the
- * `router-api` branch rather than here. The prefix stays behind the token so
- * that nothing under it can ever be reachable unauthenticated — today those
- * paths authenticate and then 404.
- */
-function requiresAuth(url: string | undefined): boolean {
-  if (!url) return false;
-  return url === '/config' || url.startsWith('/v1/');
-}
+/** The HTTP server never listens beyond this machine. */
+const API_BIND_HOST = '127.0.0.1';
 
 export type HealthStatusType = 'healthy' | 'degraded' | 'down';
 
@@ -69,7 +48,6 @@ export class ApiServer {
   private runVoicePolish?: (text: string) => Promise<string | null>;
   private onConverseHotkey?: () => void;
   private onOpenSettings?: () => void;
-  private tokens: ApiTokenStore;
 
   constructor(
     port: number,
@@ -88,7 +66,6 @@ export class ApiServer {
     ) => Promise<void>,
     onConverseHotkey?: () => void,
     onOpenSettings?: () => void,
-    tokens?: ApiTokenStore,
   ) {
     this.port = port;
     this.getStatus = getStatus;
@@ -97,7 +74,6 @@ export class ApiServer {
     this.runVoiceSpeak = runVoiceSpeak;
     this.onConverseHotkey = onConverseHotkey;
     this.onOpenSettings = onOpenSettings;
-    this.tokens = tokens ?? new ApiTokenStore();
   }
 
   /** See `runVoicePolish`. Safe to leave unset — the endpoint then reports
@@ -106,29 +82,9 @@ export class ApiServer {
     this.runVoicePolish = run;
   }
 
-  /**
-   * Authorize a request, writing the error response itself when it fails.
-   * Returns false when the caller should stop handling the request.
-   */
-  private authorize(req: http.IncomingMessage, res: http.ServerResponse): boolean {
-    // Re-read the store per request: `api-token create` runs in a separate
-    // process, so a long-lived gateway would otherwise reject tokens minted
-    // after it booted until restarted.
-    this.tokens.reload();
-    if (this.tokens.verify(parseBearer(req.headers.authorization))) return true;
-    res.writeHead(401, { 'Content-Type': 'application/json', 'WWW-Authenticate': 'Bearer' });
-    res.end(JSON.stringify({
-      error: 'Unauthorized',
-      hint: 'Send Authorization: Bearer <token>. Create one with: npm run api-token -- create <name>',
-    }));
-    return false;
-  }
-
   async start(): Promise<void> {
     this.server = http.createServer(async (req, res) => {
-      // CORS: reflect only configured origins. The former blanket `*` let any
-      // web page the user had open read `/config` — including every API key in
-      // it — straight out of the browser.
+      // CORS: reflect only configured origins, never a blanket `*`.
       const origin = req.headers.origin;
       const allowedOrigins = this.configManager.getApiAllowedOrigins();
       if (origin && allowedOrigins.includes(origin)) {
@@ -145,17 +101,6 @@ export class ApiServer {
       }
 
       const url = req.url?.split('?')[0];
-
-      // A browser-origin request to a protected endpoint is refused outright,
-      // regardless of the token: a page that can reach this port is not a
-      // client we have any reason to serve.
-      if (requiresAuth(url) && origin && !allowedOrigins.includes(origin)) {
-        res.writeHead(403, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Origin not allowed' }));
-        return;
-      }
-
-      if (requiresAuth(url) && !this.authorize(req, res)) return;
 
       if (url === '/health' || url === '/') {
         const status = this.getStatus();
@@ -385,8 +330,8 @@ export class ApiServer {
       }
 
       // The helper's "Settings" menu item used to open `/config` in a browser,
-      // which both dumped every credential into the browser and now returns
-      // 401. It asks the app to open its own settings window instead.
+      // which dumped every credential into the browser. That endpoint is gone;
+      // ask the app to open its own settings window instead.
       if (url === '/voice/open-settings' && req.method === 'POST') {
         if (!this.onOpenSettings) {
           res.writeHead(503, { 'Content-Type': 'application/json' });
@@ -396,39 +341,6 @@ export class ApiServer {
         this.onOpenSettings();
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: true }));
-        return;
-      }
-
-      // ── Existing endpoints ────────────────────────────────────────
-
-      if (url === '/config' && req.method === 'GET') {
-        try {
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          // Serve the same shape that is written to disk — secrets blanked.
-          // A bearer token authorizes reading configuration, not exfiltrating
-          // every provider credential the user has stored.
-          res.end(JSON.stringify(stripSecrets(this.configManager.get()), null, 2));
-        } catch (error) {
-          res.writeHead(500, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: String(error) }));
-        }
-        return;
-      }
-
-      if (url === '/config' && req.method === 'POST') {
-        let body = '';
-        req.on('data', chunk => body += chunk);
-        req.on('end', async () => {
-          try {
-            const config = JSON.parse(body);
-            this.configManager.update(config);
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ success: true }));
-          } catch (error) {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: String(error) }));
-          }
-        });
         return;
       }
 
@@ -443,13 +355,9 @@ export class ApiServer {
       // instead of rejecting this promise.
       const onBindError = (err: Error) => reject(err);
       server.once('error', onBindError);
-      const host = this.configManager.getApiBindHost();
-      if (host !== '127.0.0.1' && host !== 'localhost') {
-        console.warn(
-          `[API] Binding ${host} — the HTTP server is reachable from other machines. ` +
-          'Every protected endpoint relies on bearer tokens alone.',
-        );
-      }
+      // Loopback only, always: nothing here is authenticated, and the only
+      // callers (the app and its voice helper) are on this machine.
+      const host = API_BIND_HOST;
       server.listen(this.port, host, () => {
         server.removeListener('error', onBindError);
         server.on('error', (err: Error) => {

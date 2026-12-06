@@ -21,7 +21,6 @@ describe('POST /voice/polish', () => {
 
   const fakeConfigManager = () => ({
     get: () => ({ gateway: { port: 0 }, channels: {}, apiKeys: [], voice: { polish } }),
-    getApiBindHost: () => '127.0.0.1',
     getApiAllowedOrigins: () => [],
     update: () => { /* no-op */ },
     getResolvedVoiceConfig: () => undefined,
