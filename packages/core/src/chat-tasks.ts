@@ -1,4 +1,5 @@
 import type { Chat, ChatTaskRoute } from './types/chat';
+import type { PendingTeamState } from './types/pending-team';
 
 export type TaskResolution =
   | { kind: 'resolved'; taskId?: string }
@@ -51,6 +52,23 @@ export function mainConversation(chat: Chat): Chat {
   return threads.size ? { ...chat, messages: chat.messages.filter(m => !threads.has(m.taskId ?? '')) } : chat;
 }
 
+/** The thread a route points into, or undefined when it goes anywhere else. */
+export function threadOfRoute(chat: Chat, route: ChatTaskRoute | undefined): string | undefined {
+  const taskId = route?.replyToMessageId
+    ? chat.messages.find(m => m.id === route.replyToMessageId)?.taskId
+    : route?.taskId;
+  const task = taskId ? chat.tasks?.find(t => t.id === taskId) : undefined;
+  return isThreadTask(task) ? task!.id : undefined;
+}
+
+/**
+ * The team waiting for an answer in one conversation. A thread keeps its own,
+ * so its question is never answered by a message typed in the main chat.
+ */
+export function pausedTeamOf(chat: Chat | undefined, threadId?: string): PendingTeamState | undefined {
+  return threadId ? chat?.tasks?.find(t => t.id === threadId)?.pendingTeam : chat?.pendingTeam;
+}
+
 /**
  * A task-local transcript. Never expose global summary or sidecar offsets here.
  * A thread also carries what it branched from: its parent conversation up to
@@ -90,13 +108,19 @@ export function chatUsesSessionScope(chat: Chat, taskId: string | undefined): bo
  * agent, so the main chat's model only carries over while the agent is the
  * same: with a different agent and no model named, `model` is undefined and
  * that agent's own default applies.
+ *
+ * `fits` says whether an agent can run a model. A chat can run on another
+ * agent than the one Threads was set up for; a model it cannot run is then
+ * treated as not named.
  */
 export function threadExecution<A extends string>(
   main: { agent: A; model?: string },
   settings: { agent?: A; model?: string } | undefined,
+  fits: (agent: A, model: string) => boolean = () => true,
 ): { agent: A; model?: string } {
   const agent = settings?.agent || main.agent;
-  return { agent, model: settings?.model || (agent === main.agent ? main.model : undefined) };
+  const own = settings?.model && fits(agent, settings.model) ? settings.model : undefined;
+  return { agent, model: own ?? (agent === main.agent ? main.model : undefined) };
 }
 
 /**

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat } from './types/chat';
-import { chatSessionScope, chatTaskContext, chatThreadIds, chatUsesSessionScope, mainConversation, resolveChatTask, threadExecution, chatTurnKey, turnKeyChatId, isTurnOfChat } from './chat-tasks';
+import { chatSessionScope, chatTaskContext, chatThreadIds, chatUsesSessionScope, mainConversation, resolveChatTask, threadExecution, threadOfRoute, chatTurnKey, turnKeyChatId, isTurnOfChat } from './chat-tasks';
 
 const chat: Chat = {
   id: 'chat', title: 'Alice', workspaceName: 'main', selection: { type: 'bot', name: 'alice' },
@@ -117,5 +117,27 @@ describe('threads', () => {
     // Another chat whose id merely starts the same way is not this chat.
     expect(isTurnOfChat('c10', 'c1')).toBe(false);
     expect(isTurnOfChat('c10#t1', 'c1')).toBe(false);
+  });
+});
+
+describe('thread routing and models', () => {
+  const chat: Chat = {
+    id: 'c', title: 'C', workspaceName: 'main', selection: { type: 'none' }, createdAt: 1, updatedAt: 1,
+    tasks: [{ id: 't1', title: 'T', anchorMessageId: 'a1', createdAt: 1, updatedAt: 1 }, { id: 'plain', title: 'P', createdAt: 1, updatedAt: 1 }],
+    messages: [{ id: 'a1', role: 'assistant', content: 'x', timestamp: 1 }, { id: 't-u1', role: 'user', content: 'y', timestamp: 2, taskId: 't1' }],
+  };
+  it('finds the thread a route points into, and only a thread', () => {
+    expect(threadOfRoute(chat, { taskId: 't1' })).toBe('t1');
+    expect(threadOfRoute(chat, { replyToMessageId: 't-u1' })).toBe('t1');
+    expect(threadOfRoute(chat, { replyToMessageId: 'a1' })).toBeUndefined();
+    expect(threadOfRoute(chat, { taskId: 'plain' })).toBeUndefined();
+    expect(threadOfRoute(chat, { taskId: null })).toBeUndefined();
+    expect(threadOfRoute(chat, undefined)).toBeUndefined();
+  });
+  it('drops a thread model the agent cannot run', () => {
+    const fits = (agent: string, model: string) => !(agent === 'codex' && model === 'haiku');
+    expect(threadExecution({ agent: 'codex', model: 'gpt' }, { model: 'haiku' }, fits)).toEqual({ agent: 'codex', model: 'gpt' });
+    expect(threadExecution({ agent: 'claude-code', model: 'opus' }, { agent: 'codex', model: 'haiku' }, fits)).toEqual({ agent: 'codex', model: undefined });
+    expect(threadExecution({ agent: 'claude-code', model: 'opus' }, { model: 'haiku' }, fits)).toEqual({ agent: 'claude-code', model: 'haiku' });
   });
 });

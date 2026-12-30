@@ -17,7 +17,7 @@ import { applyEvent, clearAttention, summarize } from './tray-state'
 import { AGENT_BINARIES, createInstalledAgentsCache, detectInstalledAgents } from './agent-detect'
 import { runAgentUpdate, updatePlanFor } from './agent-update'
 import { AgentLoginRunner, loginCommandFor, readAuthStatus, type AuthStatus } from './agent-login'
-import { AGENT_AUTH } from '@codey/core'
+import { AGENT_AUTH, mainConversation } from '@codey/core'
 import { availability, createLatestVersionsCache, fetchAllLatestVersions } from './agent-latest'
 import { SKILL_FILE, markCodeyBundledSkills, markSkillManagedBy, removeLegacyManagedSkills, resolveUserPath, samePath, scanClaudePluginSkills, scanSkillsDir, setSkillEnabled, uniqueSkills } from './skills'
 import { isKnownPlugin, listPlugins } from './plugins'
@@ -2217,7 +2217,8 @@ app.whenReady().then(async () => {
       if (!inProcessGateway || !workspaceManager) throw new Error('Codey is still starting — try again in a moment')
       const workspaceName = workspaceManager.getCurrentWorkspace() || workspaceManager.listWorkspaces()[0]
       if (!workspaceName) throw new Error('Create a Codey workspace before chatting from Chrome')
-      const chat = await inProcessGateway.getChat(chatId)
+      // The side panel shows the main conversation; threads live in the app.
+      const chat = mainConversation(await inProcessGateway.getChat(chatId))
       if (chat.workspaceName !== workspaceName || chat.kind === 'automation') {
         throw new Error('This chat is not available in the current workspace')
       }

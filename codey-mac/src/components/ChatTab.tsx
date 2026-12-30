@@ -47,7 +47,7 @@ import { statusLine } from './checklistView'
 import { composerPlaceholder } from './coreOfflineView'
 import { getDraft, setDraft, subscribeDrafts } from './chatDrafts'
 import { isBottomTerminalOpen, setBottomTerminalOpen as rememberBottomTerminalOpen } from './terminalVisibility'
-import { AGENT_API_TYPE, AGENT_NAMES, ApiType, CLI_DEFAULT_MODEL, modelFitsApiType } from './modelApiType'
+import { modelFitsAgent, AGENT_API_TYPE, AGENT_NAMES, ApiType, CLI_DEFAULT_MODEL, modelFitsApiType } from './modelApiType'
 import { useInstalledAgents } from './installedAgents'
 import {
   appendMentionContext, applyMention, filterEntries, findActiveMention, findResourceMentions,
@@ -990,15 +990,18 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
     // Only a pending undo can be redone, and the gateway redoes the earliest
     // first. An undo is final once it was rewound or a live turn follows it.
     let liveAfter = false
+    // A turn in a thread counts too: it ends the undo just the same.
+    const all = fullChat.messages
+    const shown = new Set(messages)
     let firstRedo: ChatMessage | undefined
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i]
+    for (let i = all.length - 1; i >= 0; i--) {
+      const m = all[i]
       if (m.role === 'user' && !m.undone) liveAfter = true
-      if (m.role === 'user' && !liveAfter && !m.rewound && (m.checkpoint?.undone || m.filesUndone)) firstRedo = m
+      if (m.role === 'user' && !liveAfter && !m.rewound && (m.checkpoint?.undone || m.filesUndone) && shown.has(m)) firstRedo = m
     }
     if (firstRedo) anchors.add(firstRedo.id)
     return { undoneIds: ids, redoAnchors: anchors }
-  }, [chat?.messages])
+  }, [chat?.messages, fullChat.messages])
   const pendingBotRequests = chat.messages.filter(m => m.botInteraction?.status === 'pending')
   const pendingRunIds = new Set(pendingBotRequests.map(m => m.teamTurnId))
   const runningBotCount = chat.messages.filter(m => pendingRunIds.has(m.teamTurnId) && m.bot && !m.botInteraction && m.botStatus === 'running').length
@@ -1308,7 +1311,10 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
     ? undefined
     : { agent: effectiveAgent as ChatMessage['agent'], model: effectiveModel ?? 'default' }
   // What a thread of this chat runs on: the Threads setting, else this chat.
-  const threadRun = threadExecution({ agent: effectiveAgent, model: chat.model }, threadConfig)
+  const threadRun = threadExecution({ agent: effectiveAgent, model: chat.model }, threadConfig, (agent, model) => {
+    const entry = models.find(m => m.model === model)
+    return !entry || modelFitsAgent(entry.apiType, agent)
+  })
   const threadIdentity = {
     agent: threadRun.agent as ChatMessage['agent'],
     model: threadRun.model ?? agentDefaultModels[threadRun.agent] ?? 'default',
@@ -1893,7 +1899,10 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
       if (!preview.ok) { window.alert(preview.reason ?? 'This turn cannot be undone.'); return }
       const turns = preview.turns === 1 ? 'this turn' : `this turn and the ${preview.turns - 1} after it`
       const files = preview.files === 1 ? '1 file' : `${preview.files} files`
-      if (!window.confirm(`Undo ${turns}? ${files} will go back to how they were. The agent forgets those turns when you send your next message; until then you can redo.`)) return
+      const threads = preview.threads?.length
+        ? ` This also undoes work done after it in ${preview.threads.length === 1 ? 'the thread' : 'the threads'} ${preview.threads.map(t => `"${t}"`).join(', ')}.`
+        : ''
+      if (!window.confirm(`Undo ${turns}?${threads} ${files} will go back to how they were. The agent forgets those turns when you send your next message; until then you can redo.`)) return
       await undoTurn(chat.id, msg.id)
     } catch (err) {
       window.alert((err as Error).message)

@@ -61,7 +61,7 @@ export interface State {
 
 type Action =
   | { type: 'reconcileSettled'; chat: Chat; assistantMessageId: string; threadId?: string }
-  | { type: 'teamFinal'; chatId: string; message: ChatMessage }
+  | { type: 'teamFinal'; threadId?: string; chatId: string; message: ChatMessage }
   | { type: 'loaded'; chats: Chat[] }
   | { type: 'tasksUpdated'; chatId: string; tasks: Chat['tasks'] }
   | { type: 'setWorkspaces'; workspaces: string[] }
@@ -100,8 +100,8 @@ type Action =
   | { type: 'resumeQueue'; threadId?: string; chatId: string }
   | { type: 'botInteraction'; chatId: string; message: ChatMessage }
   | { type: 'chatRedirect'; chat: Chat; target: Chat }
-  | { type: 'teamStart'; taskId?: string; chatId: string; teamTurnId: string; teamName: string; mode: 'sequential' | 'graph' | 'auto' | 'roundtable'; bots?: Array<{ messageId: string; step: number; bot: string; agent?: ChatMessage['agent']; model?: string }> }
-  | { type: 'botStart'; taskId?: string; chatId: string; teamTurnId: string; messageId: string; step: number; bot: string; agent?: ChatMessage['agent']; model?: string; reason?: string }
+  | { type: 'teamStart'; threadId?: string; taskId?: string; chatId: string; teamTurnId: string; teamName: string; mode: 'sequential' | 'graph' | 'auto' | 'roundtable'; bots?: Array<{ messageId: string; step: number; bot: string; agent?: ChatMessage['agent']; model?: string }> }
+  | { type: 'botStart'; threadId?: string; taskId?: string; chatId: string; teamTurnId: string; messageId: string; step: number; bot: string; agent?: ChatMessage['agent']; model?: string; reason?: string }
   | { type: 'botEnd'; chatId: string; messageId: string; step: number; status: 'running' | 'done' | 'failed' | 'askedUser'; content?: string; failureReason?: string; nextUserAction?: ChatMessage['botNextUserAction']; agent?: ChatMessage['agent']; model?: string; fallback?: ChatMessage['fallback']; authRequired?: ChatMessage['authRequired'] }
   | { type: 'blackboardUpdate'; chatId: string; teamTurnId: string; messageId: string; blackboard: BlackboardSnapshot }
   | { type: 'teamEnd'; chatId: string; teamTurnId: string; summary: TeamRunSummary; taskBrief?: TaskBrief }
@@ -547,7 +547,7 @@ export function reducer(state: State, action: Action): State {
       // gateway identifies the turn as a team run, the bot messages replace
       // that placeholder; leaving it behind creates the empty bubble above the
       // team group (and later a duplicate combined transcript).
-      const placeholderId = state.inFlight[action.chatId]?.assistantMessageId
+      const placeholderId = state.inFlight[chatTurnKey(action.chatId, action.threadId)]?.assistantMessageId
       const messages = [
         ...chat.messages.filter(m => m.id !== placeholderId),
         ...stubs.filter(s => !existing.has(s.id)),
@@ -570,7 +570,7 @@ export function reducer(state: State, action: Action): State {
       const mode = chat.messages.find(m => m.teamTurnId === action.teamTurnId)?.teamMode ?? 'auto'
       const stub = mkBotStub(action.teamTurnId, teamName, mode, action.messageId, action.step, action.bot, action.reason, action.agent, action.model)
       stub.taskId = action.taskId
-      const placeholderId = state.inFlight[action.chatId]?.assistantMessageId
+      const placeholderId = state.inFlight[chatTurnKey(action.chatId, action.threadId)]?.assistantMessageId
       const messages = [...chat.messages.filter(m => m.id !== placeholderId), stub]
       return { ...state, chats: { ...state.chats, [chat.id]: { ...chat, messages, updatedAt: Date.now() } } }
     }
@@ -596,7 +596,7 @@ export function reducer(state: State, action: Action): State {
     case 'teamFinal': {
       const chat = state.chats[action.chatId]
       if (!chat || !action.message.teamFinal) return state
-      const placeholder = state.inFlight[action.chatId]?.assistantMessageId
+      const placeholder = state.inFlight[chatTurnKey(action.chatId, action.threadId)]?.assistantMessageId
       const messages = chat.messages.filter(m => m.id !== placeholder)
       const existing = messages.findIndex(m => m.id === action.message.id || (m.teamFinal && m.teamTurnId === action.message.teamTurnId))
       if (existing >= 0) messages[existing] = action.message
@@ -984,13 +984,13 @@ export const ChatsProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           dispatch({ type: 'thinkingToken', threadId, chatId: ev.chatId, token: ev.token, step: ev.step, messageId: ev.messageId })
           break
         case 'team_start':
-          dispatch({ type: 'teamStart', taskId: ev.taskId, chatId: ev.chatId, teamTurnId: ev.teamTurnId, teamName: ev.teamName, mode: ev.mode, bots: ev.bots })
+          dispatch({ type: 'teamStart', threadId, taskId: ev.taskId, chatId: ev.chatId, teamTurnId: ev.teamTurnId, teamName: ev.teamName, mode: ev.mode, bots: ev.bots })
           break
         case 'bot_interaction':
           dispatch({ type: 'botInteraction', chatId: ev.chatId, message: ev.message })
           break
         case 'bot_start':
-          dispatch({ type: 'botStart', taskId: ev.taskId, chatId: ev.chatId, teamTurnId: ev.teamTurnId, messageId: ev.messageId, step: ev.step, bot: ev.bot, agent: ev.agent, model: ev.model, reason: ev.reason })
+          dispatch({ type: 'botStart', threadId, taskId: ev.taskId, chatId: ev.chatId, teamTurnId: ev.teamTurnId, messageId: ev.messageId, step: ev.step, bot: ev.bot, agent: ev.agent, model: ev.model, reason: ev.reason })
           break
         case 'bot_end':
           dispatch({ type: 'botEnd', chatId: ev.chatId, messageId: ev.messageId, step: ev.step, status: ev.status, content: ev.content, failureReason: ev.failureReason, nextUserAction: ev.nextUserAction, agent: ev.agent, model: ev.model, fallback: ev.fallback, authRequired: ev.authRequired })
@@ -999,7 +999,7 @@ export const ChatsProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           dispatch({ type: 'blackboardUpdate', chatId: ev.chatId, teamTurnId: ev.teamTurnId, messageId: ev.messageId, blackboard: ev.blackboard })
           break
         case 'team_final':
-          dispatch({ type: 'teamFinal', chatId: ev.chatId, message: ev.message })
+          dispatch({ type: 'teamFinal', threadId, chatId: ev.chatId, message: ev.message })
           break
         case 'team_end':
           dispatch({ type: 'teamEnd', chatId: ev.chatId, teamTurnId: ev.teamTurnId, summary: ev.summary, taskBrief: ev.taskBrief })

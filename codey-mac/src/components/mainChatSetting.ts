@@ -13,6 +13,19 @@ export function mainChatOf(order: FallbackStep[]): FallbackStep | undefined {
 }
 
 /**
+ * Make `agent` the main chat's agent. A row the list already has for it moves
+ * to the top with its model; otherwise it starts on `model` (one it can run),
+ * or on its own default. Every other row stays, so switching never drops a
+ * fallback or a pinned model.
+ */
+export function switchMainAgent(order: FallbackStep[], agent: string, model?: string): FallbackStep[] {
+  if (order[0]?.agent === agent) return order
+  const own = order.find(step => step.agent === agent && !!step.model) ?? order.find(step => step.agent === agent)
+  const head: FallbackStep = own ?? (model ? { agent, model } : { agent })
+  return [head, ...order.filter(step => step !== own)]
+}
+
+/**
  * Put `next` in row 1. The rest of the list keeps its order as the fallback
  * chain, minus any row that would now repeat row 1.
  */

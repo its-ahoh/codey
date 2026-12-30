@@ -25,6 +25,7 @@ vi.mock('../hooks/useChats', () => ({
 }))
 
 import { ThreadPanel } from './ThreadPanel'
+import { __resetDrafts, setDraft } from './chatDrafts'
 
 const msg = (id: string, role: 'user' | 'assistant', content: string, taskId?: string, extra: Partial<ChatMessage> = {}): ChatMessage =>
   ({ id, role, content, timestamp: 1, isComplete: true, ...(taskId ? { taskId } : {}), ...extra })
@@ -109,5 +110,19 @@ describe('ThreadPanel', () => {
   it('shows a permission request under the thread\'s last reply', () => {
     const html = render({ kind: 'thread', threadId: 't1' }, { permissionCard: React.createElement('div', null, 'ALLOW TOOLS?') })
     expect(html).toContain('ALLOW TOOLS?')
+  })
+
+  it('keeps a half-typed text when the panel is mounted again', () => {
+    setDraft('c#t1', { text: 'half a question', attachments: [] })
+    expect(render({ kind: 'thread', threadId: 't1' })).toContain('half a question')
+    expect(render({ kind: 'draft', anchorMessageId: 'a2' })).not.toContain('half a question')
+    __resetDrafts()
+  })
+
+  it('shows an image in a reply, and marks turns undone from the main chat', () => {
+    const image = { ...chat, messages: [...chat.messages, msg('t-a2', 'assistant', '![chart](</repo/.codey/uploads/outputs/1-ab-chart.png>)', 't1', { undone: true })] }
+    const html = render({ kind: 'thread', threadId: 't1' }, {}, image)
+    expect(html).toMatch(/<img[^>]*chart/)
+    expect(html).toContain('Undone from the main chat')
   })
 })

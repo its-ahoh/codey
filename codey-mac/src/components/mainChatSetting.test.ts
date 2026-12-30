@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { mainChatOf, withMainChat } from './mainChatSetting'
+import { mainChatOf, switchMainAgent, withMainChat } from './mainChatSetting'
 
 describe('main chat setting', () => {
   it('reads row 1, with the model the gateway would pick for its agent', () => {
@@ -21,5 +21,14 @@ describe('main chat setting', () => {
     const next = withMainChat(order, { agent: 'codex' })
     expect(next).toEqual([{ agent: 'codex' }, { agent: 'pi', model: 'x' }])
     expect(mainChatOf(next)).toEqual({ agent: 'codex', model: undefined })
+  })
+
+  it('switches the main agent without losing a fallback or its model', () => {
+    const order = [{ agent: 'claude-code', model: 'opus' }, { agent: 'codex', model: 'gpt' }]
+    expect(switchMainAgent(order, 'codex')).toEqual([{ agent: 'codex', model: 'gpt' }, { agent: 'claude-code', model: 'opus' }])
+    expect(switchMainAgent(order, 'pi', 'opus')).toEqual([{ agent: 'pi', model: 'opus' }, ...order])
+    expect(switchMainAgent(order, 'pi')).toEqual([{ agent: 'pi' }, ...order])
+    expect(switchMainAgent(order, 'claude-code')).toBe(order)
+    expect(switchMainAgent([], 'codex')).toEqual([{ agent: 'codex' }])
   })
 })

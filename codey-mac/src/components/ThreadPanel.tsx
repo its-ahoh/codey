@@ -8,6 +8,8 @@ import { ShimmerStatus } from './ShimmerStatus'
 import { TurnHeader } from './TurnHeader'
 import { UIIcon } from './UIIcons'
 import { composerPlaceholder } from './coreOfflineView'
+import { getDraft, setDraft } from './chatDrafts'
+import { BotInteractionCard } from './BotInteractionCard'
 import {
   branchMessages, canStartThread, threadInfos, threadTitleFor, threadViewKey,
   type ThreadInfo, type ThreadView,
@@ -70,9 +72,12 @@ export const ThreadPanel: React.FC<Props> = ({
   const chatBusy = runningThreads.size > 0 || !!state.inFlight[chat.id]
 
   // One draft per thread, so a half-typed question survives a look at another.
-  const [drafts, setDrafts] = useState<Record<string, string>>({})
-  const input = drafts[viewKey] ?? ''
-  const setInput = (text: string) => setDrafts(prev => ({ ...prev, [viewKey]: text }))
+  // Kept in the shared draft store: this panel is unmounted whenever another
+  // tool is shown, the panel is closed, or the chat is switched.
+  const draftKey = `${chat.id}#${viewKey}`
+  const [, redraw] = useState(0)
+  const input = getDraft(draftKey).text
+  const setInput = (text: string) => { setDraft(draftKey, { text, attachments: [] }); redraw(n => n + 1) }
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState('')
   const [anchorOpen, setAnchorOpen] = useState<Record<string, boolean>>({})
@@ -88,7 +93,7 @@ export const ThreadPanel: React.FC<Props> = ({
   const restoreText = lane ? state.pendingRestores[lane] : undefined
   useEffect(() => {
     if (restoreText === undefined || !threadId) return
-    setDrafts(prev => ({ ...prev, [viewKey]: restoreText }))
+    setInput(restoreText)
     clearRestore(chat.id, threadId)
     inputRef.current?.focus()
   }, [restoreText]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -104,6 +109,7 @@ export const ThreadPanel: React.FC<Props> = ({
     if (!window.confirm(`Delete the thread "${thread.title}"? Its messages are deleted for good. The main chat stays as it is.`)) return
     try {
       await deleteThread(chat.id, threadId)
+      setInput('')
       onViewChange(null)
     } catch (err) { setError((err as Error).message) }
   }
@@ -142,7 +148,6 @@ export const ThreadPanel: React.FC<Props> = ({
       if (view.kind === 'draft') {
         setCreating(true)
         id = await createThread(chat.id, view.anchorMessageId, threadTitleFor(text))
-        setDrafts(prev => { const { [viewKey]: _sent, ...rest } = prev; return rest })
         onViewChange({ kind: 'thread', threadId: id })
       }
       await sendMessage(chat.id, text, undefined, identity, { taskId: id! })
@@ -274,7 +279,7 @@ export const ThreadPanel: React.FC<Props> = ({
               key={msg.id}
               onMouseEnter={() => setHoveredId(msg.id)}
               onMouseLeave={() => setHoveredId(id => (id === msg.id ? null : id))}
-              style={{ display: 'flex', flexDirection: 'column', alignItems: isUser ? 'flex-end' : 'stretch', marginBottom: isUser ? 6 : 16 }}
+              style={{ display: 'flex', flexDirection: 'column', alignItems: isUser ? 'flex-end' : 'stretch', marginBottom: isUser ? 6 : 16, opacity: msg.undone ? 0.5 : 1 }}
             >
               {isUser ? (
                 <div style={styles.userBubble}><Markdown variant="user">{msg.content}</Markdown></div>
@@ -330,8 +335,9 @@ export const ThreadPanel: React.FC<Props> = ({
                   ))}
                 </div>
               )}
+              {msg.botInteraction && <BotInteractionCard chatId={chat.id} message={msg} />}
               {isLast && !isUser && permissionCard}
-              {!streaming && <div style={{ ...styles.time, textAlign: isUser ? 'right' : 'left' }}>{fmtTime(msg.timestamp)}</div>}
+              {!streaming && <div style={{ ...styles.time, textAlign: isUser ? 'right' : 'left' }}>{fmtTime(msg.timestamp)}{msg.undone ? ' · Undone from the main chat' : ''}</div>}
             </div>
           )
         })}

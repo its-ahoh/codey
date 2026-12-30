@@ -589,3 +589,23 @@ describe('a thread and the main chat running side by side', () => {
     expect(afterChat.queuedMessages).toEqual({})
   })
 })
+
+describe('a team in a thread beside a running main turn', () => {
+  it('replaces the thread\'s placeholder and leaves the main reply streaming', () => {
+    const running = (): State => ({
+      ...emptyState(), order: ['c1'],
+      chats: { c1: makeChat({ messages: [
+        { id: 'main-reply', role: 'assistant', content: 'half', timestamp: 1, isComplete: false },
+        { id: 'thread-reply', role: 'assistant', content: '', timestamp: 2, isComplete: false, taskId: 't1' },
+      ] }) },
+      inFlight: {
+        c1: { assistantMessageId: 'main-reply', userMessageId: 'u1', agentStatus: 'writing' },
+        'c1#t1': { assistantMessageId: 'thread-reply', userMessageId: 'u2', agentStatus: 'thinking' },
+      },
+    })
+    const ids = (s: State) => s.chats.c1.messages.map(m => m.id)
+    expect(ids(reducer(running(), { type: 'teamStart', threadId: 't1', taskId: 't1', chatId: 'c1', teamTurnId: 'tt', teamName: 'r', mode: 'auto', bots: [{ messageId: 'b1', step: 1, bot: 'r' }] }))).toEqual(['main-reply', 'b1'])
+    expect(ids(reducer(running(), { type: 'botStart', threadId: 't1', taskId: 't1', chatId: 'c1', teamTurnId: 'tt', messageId: 'b1', step: 1, bot: 'r' }))).toEqual(['main-reply', 'b1'])
+    expect(ids(reducer(running(), { type: 'teamFinal', threadId: 't1', chatId: 'c1', message: { id: 'f', role: 'assistant', content: 'done', timestamp: 3, teamFinal: true, teamTurnId: 'tt', taskId: 't1' } as any }))).toEqual(['main-reply', 'f'])
+  })
+})

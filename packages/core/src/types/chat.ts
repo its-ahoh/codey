@@ -101,6 +101,9 @@ export interface ConversationTask {
    *  thread reads the chat up to and including it, then only its own
    *  messages; the chat it left never sees the thread. */
   anchorMessageId?: string;
+  /** A team paused inside this thread. The main conversation's own paused
+   *  team is `Chat.pendingTeam`. */
+  pendingTeam?: PendingTeamState;
   createdAt: number;
   updatedAt: number;
   compaction?: ChatCompaction;

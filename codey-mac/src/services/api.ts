@@ -161,7 +161,7 @@ export const apiService = {
       unwrap(await window.codey.chats.createWorktree(id, name)),
     setPullRequest: async (id: string, pullRequest: NonNullable<Chat['pullRequest']>): Promise<Chat> =>
       unwrap(await window.codey.chats.setPullRequest(id, pullRequest)),
-    previewUndoTurn: async (id: string, messageId: string): Promise<{ ok: boolean; reason?: string; turns: number; files: number }> =>
+    previewUndoTurn: async (id: string, messageId: string): Promise<{ ok: boolean; reason?: string; turns: number; files: number; threads?: string[] }> =>
       unwrap(await window.codey.chats.previewUndoTurn(id, messageId)),
     undoTurn: async (id: string, messageId: string): Promise<Chat> =>
       unwrap(await window.codey.chats.undoTurn(id, messageId)),

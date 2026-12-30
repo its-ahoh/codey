@@ -103,6 +103,15 @@ describe('undoTurn / redoTurn', () => {
     expect(chat.pendingRewind).toBeUndefined();
   });
 
+  it('names the threads an undo also takes back', async () => {
+    const { gateway, chat } = fixture();
+    chat.tasks = [{ id: 't1', title: 'Side work', anchorMessageId: 'u1-reply', createdAt: 0, updatedAt: 0 }, { id: 't2', title: 'Unused', anchorMessageId: 'u1-reply', createdAt: 0, updatedAt: 0 }];
+    await turn(chat, 'u1', () => write(repo, 'a.txt', 'v1\n'));
+    await turn(chat, 't-u1', () => write(repo, 'b.txt', 'side\n'));
+    for (const m of chat.messages.slice(2)) m.taskId = 't1';
+    expect(await gateway.previewUndoTurn('chat', 'u1')).toEqual({ ok: true, turns: 2, files: 2, threads: ['Side work'] });
+  });
+
   it('saves the chat once per undo and once per redo, however many messages', async () => {
     const { gateway, chat, writes } = fixture();
     for (let i = 1; i <= 6; i++) await turn(chat, `u${i}`, () => write(repo, 'a.txt', `v${i}\n`));

@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { useChatVoice, type ChatVoiceMode } from '../components/useChatVoice'
 import { capsulePhase, capsuleVisible, spokenTurnSettled, type SpokenTurnPhase } from '../components/voiceCapsule'
 import { useChats } from './useChats'
+import { mainConversation } from '../../../packages/core/src/chat-tasks'
 
 /**
  * Owns a spoken turn for as long as it runs — which is longer than any one
@@ -113,7 +114,10 @@ export const VoiceTurnProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     spokenTurnRef.current = false
     ackGenerationRef.current += 1
     const chatId = turn.chatId
-    const messages = (chatId ? state.chats[chatId]?.messages : undefined) ?? []
+    // A spoken turn runs in the main conversation. A thread may be writing at
+    // the same time, and its reply must not be read out as the answer.
+    const chat = chatId ? state.chats[chatId] : undefined
+    const messages = chat ? mainConversation(chat).messages : []
     for (let i = messages.length - 1; i >= 0; i--) {
       const message = messages[i]
       if (message.role === 'assistant' && message.content?.trim()) {

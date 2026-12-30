@@ -8,7 +8,7 @@ import { ProviderButton, ProviderLogo, ProviderPickerModal } from './ProviderPic
 import type { CatalogModel, CatalogProvider } from '../codey-api'
 import { ApiKeyEditor, type ApiKeyEntry } from './ApiKeyEditor'
 import { AGENT_API_TYPE, AGENT_NAMES, ApiType, CLI_DEFAULT_MODEL, agentsPinnedTo, missingAllEndpoints, modelFitsApiType } from './modelApiType'
-import { mainChatOf, withMainChat } from './mainChatSetting'
+import { mainChatOf, switchMainAgent, withMainChat } from './mainChatSetting'
 
 interface SettingsTabProps {
   isGatewayRunning: boolean
@@ -564,10 +564,15 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({ isGatewayRunning }) =>
   // The main chat is row 1 of the fallback list, shown here under its own
   // name so nobody has to know that to change it.
   const mainChat = mainChatOf(fallback.order)
-  const updateMainChat = (next: { agent: string; model?: string }) => {
-    // A model belongs to an agent: drop one the new agent cannot run.
-    const fits = !next.model || modelsFor(next.agent).some(m => m.model === next.model)
-    void updateFallback({ ...fallback, order: withMainChat(fallback.order, fits ? next : { agent: next.agent }) })
+  const updateMainModel = (agent: string, model?: string) => {
+    void updateFallback({ ...fallback, order: withMainChat(fallback.order, { agent, model }) })
+  }
+  const updateMainAgent = (agent: string) => {
+    // A model belongs to an agent: only carry over one the new agent can run.
+    const runs = (model?: string) => !!model && modelsFor(agent).some(m => m.model === model)
+    void updateFallback({ ...fallback, order: switchMainAgent(fallback.order, agent, runs(mainChat?.model) ? mainChat?.model : undefined) })
+    // Threads that follow the main agent cannot keep a model it cannot run.
+    if (!threads.agent && threads.model && !runs(threads.model)) void updateThreads({ agent: '', model: '' })
   }
   // With no agent of their own, threads run on the main chat's agent.
   const threadAgent = threads.agent || mainChat?.agent
@@ -609,7 +614,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({ isGatewayRunning }) =>
         <select
           aria-label="Main chat agent"
           value={mainChat?.agent ?? ''}
-          onChange={e => { if (e.target.value) updateMainChat({ agent: e.target.value, model: mainChat?.model }) }}
+          onChange={e => { if (e.target.value) updateMainAgent(e.target.value) }}
           style={{ ...selectStyle, width: 130 }}
         >
           {!mainChat && <option value="">Select Agent</option>}
@@ -621,7 +626,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({ isGatewayRunning }) =>
           aria-label="Main chat model"
           value={mainChat?.model ?? ''}
           disabled={!mainChat}
-          onChange={e => { if (mainChat) updateMainChat({ agent: mainChat.agent, model: e.target.value || undefined }) }}
+          onChange={e => { if (mainChat) updateMainModel(mainChat.agent, e.target.value || undefined) }}
           style={{ ...selectStyle, flex: 1, minWidth: 0 }}
         >
           <option value="">{CLI_DEFAULT_MODEL}</option>

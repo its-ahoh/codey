@@ -375,6 +375,7 @@ export class ChatManager {
     if (!isThreadTask(chat.tasks?.find(t => t.id === threadId))) throw new Error('Thread not found in this chat.');
     const gone = new Set(chat.messages.filter(m => m.taskId === threadId).map(m => m.id));
     chat.messages = chat.messages.filter(m => !gone.has(m.id));
+    // A team paused in the thread is stored on it, so it goes with it.
     chat.tasks = chat.tasks!.filter(t => t.id !== threadId);
     if (chat.tasks.length === 0) delete chat.tasks;
     // Session scopes start with the task id (see `chatSessionScope`).
@@ -797,13 +798,17 @@ export class ChatManager {
     this.persist(chat);
   }
 
-  /** Set or clear pendingTeam state for a chat. Pass null to clear. */
-  setPendingTeam(chatId: string, pending: NonNullable<Chat['pendingTeam']> | null): Chat {
+  /** Set or clear the paused team of a chat's main conversation, or of one
+   *  thread. Pass null to clear. */
+  setPendingTeam(chatId: string, pending: NonNullable<Chat['pendingTeam']> | null, threadId?: string): Chat {
     this.ensureLoaded();
     const chat = this.cache.get(chatId);
     if (!chat) throw new Error(`Chat not found: ${chatId}`);
-    if (pending) chat.pendingTeam = pending;
-    else delete chat.pendingTeam;
+    const thread = threadId ? chat.tasks?.find(t => t.id === threadId) : undefined;
+    if (threadId && !isThreadTask(thread)) throw new Error('Thread not found in this chat.');
+    const owner = thread ?? chat;
+    if (pending) owner.pendingTeam = pending;
+    else delete owner.pendingTeam;
     chat.updatedAt = Date.now();
     this.persist(chat);
     return chat;

@@ -647,7 +647,7 @@ declare global {
         bindWorktree: (id: string, worktreePath: string, expectedBranch?: string) => Promise<IpcResult<Chat>>
         createWorktree: (id: string, name: string) => Promise<IpcResult<Chat>>
         setPullRequest: (id: string, pullRequest: NonNullable<Chat['pullRequest']>) => Promise<IpcResult<Chat>>
-        previewUndoTurn: (id: string, messageId: string) => Promise<IpcResult<{ ok: boolean; reason?: string; turns: number; files: number }>>
+        previewUndoTurn: (id: string, messageId: string) => Promise<IpcResult<{ ok: boolean; reason?: string; turns: number; files: number; threads?: string[] }>>
         undoTurn: (id: string, messageId: string) => Promise<IpcResult<Chat>>
         redoTurn: (id: string, messageId: string) => Promise<IpcResult<Chat>>
       }

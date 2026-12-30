@@ -739,3 +739,122 @@ describe('thread execution', () => {
     expect(manager.get(chat.id)!.messages.some(m => m.taskId === threadId)).toBe(false);
   });
 });
+
+describe('a thread stays apart from the main chat', () => {
+  const pause = { mode: 'sequential', teamName: 'x', task: 'do', teamTurnId: 'tt', memberIndex: 0, carry: '', askingBot: 'ben', question: 'Color?', options: ['Blue', 'Red'], askedAt: 1 };
+  async function threaded() {
+    const base = setup();
+    const chat = base.manager.create({ workspaceName: 'main' });
+    const send = (text: string, taskId?: string, ids?: { userMessageId: string; assistantMessageId: string }) =>
+      base.gateway.sendToChat(chat.id, text, () => {}, undefined, undefined, taskId ? { taskId } : undefined, ids);
+    await send('MAIN', undefined, { userMessageId: 'u1', assistantMessageId: 'a1' });
+    const { threadId } = await base.gateway.createChatThread(chat.id, 'a1', 'Side');
+    return { ...base, chat, send, threadId };
+  }
+
+  it('answers a team paused in a thread only from that thread', async () => {
+    const { gateway, manager, chat, send, threadId, calls } = await threaded();
+    const resume = vi.fn(async () => 'resumed');
+    Object.assign(gateway, { resumeTeamFromAnswer: resume });
+    manager.setPendingTeam(chat.id, { ...pause, taskId: threadId } as any, threadId);
+    // The main chat, and every channel linked to it, carries on as usual.
+    expect(manager.get(chat.id)!.pendingTeam).toBeUndefined();
+    await send('1');
+    expect(resume).not.toHaveBeenCalled();
+    expect(calls.at(-1)!.prompt).toContain('1');
+    expect(chat.messages.at(-1)!.taskId).toBeUndefined();
+    expect(chat.tasks![0].pendingTeam).toBeTruthy();
+    // The thread's own reply is the answer, and ends the pause.
+    await send('2', threadId);
+    expect(resume).toHaveBeenCalledOnce();
+    expect((resume.mock.calls as any[])[0][3]).toBe('Red');
+    expect(chat.tasks![0].pendingTeam).toBeUndefined();
+  });
+
+  it('leaves a team paused in the main chat alone when a thread is used', async () => {
+    const { gateway, manager, chat, send, threadId } = await threaded();
+    const resume = vi.fn(async () => 'resumed');
+    Object.assign(gateway, { resumeTeamFromAnswer: resume });
+    manager.setPendingTeam(chat.id, { ...pause } as any);
+    await send('SIDE', threadId);
+    expect(resume).not.toHaveBeenCalled();
+    expect(chat.pendingTeam).toBeTruthy();
+  });
+
+  it('ties a pause to the turn that asked, not to the newest message', async () => {
+    const { gateway, manager, chat, threadId, run } = await threaded();
+    run.mockImplementationOnce(async () => {
+      // A thread is written in while the main turn still works.
+      manager.appendMessage(chat.id, { id: 'side', role: 'user', content: 'side', timestamp: 2, taskId: threadId });
+      (gateway as any).persistPendingTeam(chat.id, { ...pause });
+      return { success: true, output: 'ok', sessionId: 's' };
+    });
+    await gateway.sendToChat(chat.id, 'MAIN 2', () => {});
+    expect(chat.pendingTeam).toBeTruthy();
+    expect(chat.pendingTeam!.taskId).toBeUndefined();
+    expect(chat.tasks![0].pendingTeam).toBeUndefined();
+  });
+
+  it('deletes a thread with a paused team without breaking the main chat', async () => {
+    const { gateway, manager, chat, send, threadId } = await threaded();
+    manager.setPendingTeam(chat.id, { ...pause, taskId: threadId } as any, threadId);
+    await gateway.deleteChatThread(chat.id, threadId);
+    await send('STILL WORKS');
+    expect(chat.messages.at(-1)).toMatchObject({ role: 'assistant' });
+    expect(chat.messages.at(-1)!.failed).toBeUndefined();
+    expect((gateway as any).chatSemaphore.running).toBe(0);
+  });
+
+  it('keeps a thread\'s choices away from number replies in the main chat', async () => {
+    const { manager, chat, send, threadId, run } = await threaded();
+    manager.setLastAskedOptions(chat.id, 'a1', ['Main A', 'Main B']);
+    run.mockResolvedValueOnce({ success: true, output: '[ASK_USER:choice]: Pick | Side A | Side B', sessionId: 's' } as any);
+    await send('SIDE', threadId);
+    expect(chat.messages.at(-1)!.choices).toEqual(['Side A', 'Side B']);
+    expect(chat.lastAskedOptions?.options).toEqual(['Main A', 'Main B']);
+  });
+
+  it('still answers a skill suggestion in a chat that has a thread', async () => {
+    const { gateway, manager, chat, send, threadId, calls } = await threaded();
+    const rejectSuggestion = vi.fn();
+    Object.assign(gateway, { resolveSkillStore: async () => ({ rejectSuggestion }) });
+    manager.setPendingSkillSuggestion(chat.id, { name: 'my-skill', description: 'd' } as any);
+    await send('no', threadId);
+    expect(rejectSuggestion).not.toHaveBeenCalled();
+    const before = calls.length;
+    await send('no');
+    expect(rejectSuggestion).toHaveBeenCalledOnce();
+    expect(calls).toHaveLength(before);
+  });
+
+  it('runs a thread on the chat\'s model when the Threads model does not fit its agent', async () => {
+    const { gateway, manager, chat, send, threadId, calls } = await threaded();
+    manager.updateAgentModel(chat.id, 'codex', 'gpt');
+    Object.assign(gateway, { config: { threads: { model: 'haiku' } }, configManager: { getSkillsConfig: () => undefined, getTeams: () => ({}), getForceWorktree: () => false,
+      getModel: (model: string) => ({ model, apiType: model === 'haiku' ? 'anthropic' : 'openai' }) } });
+    await send('SIDE', threadId);
+    expect(calls.at(-1)!.model).toMatchObject({ model: 'gpt' });
+  });
+
+  it('gives Quick Question and the status brief the main chat only', async () => {
+    const { gateway, chat, send, threadId, calls } = await threaded();
+    await send('THREAD SECRET', threadId);
+    Object.assign(gateway, { qqAborts: new Map() });
+    await gateway.runQuickQuestion(chat.id, 'What?', [], () => {});
+    expect(calls.at(-1)!.prompt).toContain('MAIN');
+    expect(calls.at(-1)!.prompt).not.toContain('THREAD SECRET');
+    const read = vi.fn((_id: string, get: () => Chat | undefined) => Promise.resolve(get()));
+    Object.assign(gateway, { isAideConfigured: () => true, getAideAgentAndModel: () => ({}), taskBriefCache: { get: read } });
+    const seen = await gateway.generateTaskBrief(chat.id) as unknown as Chat;
+    expect(seen.messages.map(m => m.content)).not.toContain('THREAD SECRET');
+  });
+
+  it('stops only the roundtable of the conversation Stop was pressed in', () => {
+    const { gateway } = setup();
+    const mainRun = { stop: vi.fn() }; const sideRun = { stop: vi.fn() };
+    Object.assign(gateway, { activeParallelRuns: new Map([['c', mainRun], ['c#t1', sideRun]]) });
+    expect(gateway.stopChat('c', 't1')).toBe(true);
+    expect(sideRun.stop).toHaveBeenCalledOnce();
+    expect(mainRun.stop).not.toHaveBeenCalled();
+  });
+});
