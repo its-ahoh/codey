@@ -1,8 +1,46 @@
 import React from 'react'
 import { C } from '../theme'
-import { ToolDetail } from './toolFormat'
+import { ToolDetail, formatHeadline } from './toolFormat'
 import type { ToolCallEntry } from '../types'
 import { UIIcon } from './UIIcons'
+
+export type ToolCallRow =
+  | { kind: 'call'; id: string; tool?: string; input?: Record<string, unknown>; output?: string; done: boolean; message: string }
+  | { kind: 'info'; id: string; message: string }
+
+/**
+ * One row per call. A start and its end arrive as two entries with ids of
+ * their own, so an end closes the oldest call of the same tool still open.
+ */
+export function toolCallRows(toolCalls: ToolCallEntry[]): ToolCallRow[] {
+  const rows: ToolCallRow[] = []
+  const open: Array<Extract<ToolCallRow, { kind: 'call' }>> = []
+  for (const tc of toolCalls) {
+    if (tc.type === 'info') {
+      rows.push({ kind: 'info', id: tc.id, message: tc.message })
+      continue
+    }
+    if (tc.type === 'tool_start') {
+      const row = {
+        kind: 'call' as const, id: tc.id, tool: tc.tool, input: tc.input, done: false,
+        message: tc.tool && tc.input ? formatHeadline(tc.tool, tc.input) || tc.message : tc.message,
+      }
+      rows.push(row)
+      open.push(row)
+      continue
+    }
+    const byId = open.findIndex(row => row.id === tc.id)
+    const at = byId >= 0 ? byId : open.findIndex(row => row.tool === tc.tool)
+    if (at < 0) {
+      rows.push({ kind: 'call', id: tc.id, tool: tc.tool, output: tc.output, done: true, message: tc.message })
+      continue
+    }
+    const [row] = open.splice(at, 1)
+    row.done = true
+    if (tc.output) row.output = tc.output
+  }
+  return rows
+}
 
 /**
  * Renders a stream of ToolCallEntry items as an expandable timeline.
@@ -12,46 +50,25 @@ import { UIIcon } from './UIIcons'
  * Returns null when there are no rows and no `emptyHint` is given (matches the
  * single-agent panel, which hides the section entirely when empty).
  */
-export const ToolCallList: React.FC<{ toolCalls: ToolCallEntry[]; emptyHint?: string; minimal?: boolean }> = ({ toolCalls, emptyHint, minimal }) => {
+export const ToolCallList: React.FC<{ toolCalls: ToolCallEntry[]; emptyHint?: string; minimal?: boolean
+  /** Newest call on top, for a list that is watched while it grows. */
+  newestFirst?: boolean
+  /** Rows shown before "Show more". */
+  limit?: number
+  /** The turn is over: a call with no recorded end is not running any more. */
+  settled?: boolean
+}> = ({ toolCalls, emptyHint, minimal, newestFirst, limit, settled }) => {
+  const [showAll, setShowAll] = React.useState(false)
   const [expanded, setExpanded] = React.useState<Set<string>>(new Set())
 
-  type Row =
-    | { kind: 'call'; id: string; tool?: string; input?: Record<string, unknown>; output?: string; done: boolean; message: string }
-    | { kind: 'info'; id: string; message: string }
-  const rows: Row[] = []
-  const startIdxById = new Map<string, number>()
-  for (const tc of toolCalls) {
-    if (tc.type === 'info') {
-      rows.push({ kind: 'info', id: tc.id, message: tc.message })
-      continue
-    }
-    if (tc.type === 'tool_start') {
-      const idx = rows.push({
-        kind: 'call', id: tc.id, tool: tc.tool, input: tc.input,
-        done: false, message: tc.message,
-      }) - 1
-      startIdxById.set(tc.id, idx)
-    } else { // tool_end
-      const idx = startIdxById.get(tc.id)
-      if (idx != null) {
-        const row = rows[idx] as Extract<Row, { kind: 'call' }>
-        row.done = true
-        if (tc.output) row.output = tc.output
-        if (tc.message) row.message = tc.message
-        startIdxById.delete(tc.id)
-      } else {
-        rows.push({
-          kind: 'call', id: tc.id, tool: tc.tool, output: tc.output,
-          done: true, message: tc.message,
-        })
-      }
-    }
-  }
+  const rows = toolCallRows(toolCalls)
 
   if (rows.length === 0) return emptyHint ? <div style={timelineStyles.emptyHint}>{emptyHint}</div> : null
+  if (newestFirst) rows.reverse()
+  const hidden = limit && !showAll ? Math.max(0, rows.length - limit) : 0
   return (
     <div style={timelineStyles.list}>
-      {rows.map(r => {
+      {(hidden ? rows.slice(0, limit) : rows).map(r => {
         if (r.kind === 'info') {
           return (
             <div key={r.id} style={timelineStyles.infoRow}>
@@ -85,7 +102,8 @@ export const ToolCallList: React.FC<{ toolCalls: ToolCallEntry[]; emptyHint?: st
                       </span>
                     )}
                   </span>
-                  <span style={timelineStyles.callMsg}>{r.message || r.tool}</span>
+                  <span style={{ ...timelineStyles.callMsg, ...(r.done || settled ? null : { color: C.fg }) }}>{r.message || r.tool}</span>
+                  {!r.done && !settled && <span style={timelineStyles.running} title="Running" aria-label="Running" />}
                 </>
               ) : (
                 <>
@@ -112,6 +130,11 @@ export const ToolCallList: React.FC<{ toolCalls: ToolCallEntry[]; emptyHint?: st
           </div>
         )
       })}
+      {!!limit && rows.length > limit && (
+        <button type="button" style={timelineStyles.more} onClick={() => setShowAll(v => !v)}>
+          {hidden ? `Show ${hidden} more` : 'Show less'}
+        </button>
+      )}
     </div>
   )
 }
@@ -143,5 +166,7 @@ const timelineStyles: Record<string, React.CSSProperties> = {
     border: `1px solid ${C.border2}`, borderRadius: 8,
     maxHeight: 280, overflowY: 'auto',
   },
+  more: { alignSelf: 'flex-start', border: 'none', background: 'transparent', padding: '2px 0', color: C.accent, fontSize: 12, cursor: 'pointer' },
+  running: { width: 6, height: 6, borderRadius: 3, background: C.accent, flexShrink: 0, alignSelf: 'center' },
   detailLabel: { color: C.fg2, fontSize: 11, fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5, marginTop: 5 },
 }

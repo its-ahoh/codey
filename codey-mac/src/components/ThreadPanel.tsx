@@ -10,6 +10,7 @@ import { UIIcon } from './UIIcons'
 import { composerPlaceholder } from './coreOfflineView'
 import { getDraft, setDraft } from './chatDrafts'
 import { BotInteractionCard } from './BotInteractionCard'
+import { panel } from './panelAtoms'
 import {
   branchMessages, canStartThread, threadInfos, threadTitleFor, threadViewKey,
   type ThreadInfo, type ThreadView,
@@ -33,6 +34,9 @@ interface Props {
   renderLiveActivity: (message: ChatMessage) => React.ReactNode
   /** This thread's pending permission request. */
   permissionCard?: React.ReactNode
+  /** The chat's quick questions, listed with the threads. */
+  quick: { count: number; last?: string; running: boolean }
+  onOpenQuick: () => void
   /** Scroll the main chat to the message this thread branched from. */
   onShowInChat: (messageId: string) => void
 }
@@ -52,7 +56,7 @@ const ANCHOR_FOLD_CHARS = 420
  */
 export const ThreadPanel: React.FC<Props> = ({
   chat, view, onViewChange, runningThreads, statusLabel, identity,
-  isGatewayRunning, coreFailed, renderLiveActivity, permissionCard, onShowInChat,
+  isGatewayRunning, coreFailed, renderLiveActivity, permissionCard, quick, onOpenQuick, onShowInChat,
 }) => {
   const { state, sendMessage, createThread, renameThread, deleteThread, stopChat, removeQueuedMessage, resumeQueue, clearRestore } = useChats()
   const threads = useMemo(() => threadInfos(chat), [chat])
@@ -161,8 +165,10 @@ export const ThreadPanel: React.FC<Props> = ({
 
   if (!view) {
     return (
-      <ThreadList
+      <SideChatList
         threads={threads}
+        quick={quick}
+        onOpenQuick={onOpenQuick}
         runningThreads={runningThreads}
         onOpen={id => onViewChange({ kind: 'thread', threadId: id })}
       />
@@ -177,8 +183,8 @@ export const ThreadPanel: React.FC<Props> = ({
 
   return (
     <div style={styles.root} aria-label="Thread">
-      <div style={styles.header}>
-        <span style={{ color: C.accent, display: 'inline-flex' }}><UIIcon name="thread" size={15} /></span>
+      <div style={panel.header}>
+        <SideChatBack onClick={() => onViewChange(null)} />
         <div style={styles.headerText}>
           {renaming !== null ? (
             <input
@@ -197,44 +203,32 @@ export const ThreadPanel: React.FC<Props> = ({
             />
           ) : (
             <div
-              style={{ ...styles.title, cursor: thread ? 'text' : 'default' }}
+              style={{ ...panel.title, cursor: thread ? 'text' : 'default' }}
               title={thread ? 'Click to rename' : 'New thread'}
               onClick={() => { if (thread) setRenaming(thread.title) }}
             >{thread?.title ?? 'New thread'}</div>
           )}
-          <div style={styles.subtitle}>
+          <div style={panel.subtitle}>
             {thread ? messagesLabel(thread.messageCount) : 'Not started yet'}
             {' · the main chat does not see this'}
           </div>
         </div>
         {canBranchAgain && (
           <button
-            style={styles.headerButton}
+            style={panel.iconButton}
             onClick={() => onViewChange({ kind: 'draft', anchorMessageId: anchor!.id })}
             title="Start another thread from the same reply"
-          >
-            <UIIcon name="plus" size={13} />
-            <span>New</span>
-          </button>
+            aria-label="Start another thread from the same reply"
+          ><UIIcon name="plus" size={15} /></button>
         )}
         {thread && (
           <button
-            style={{ ...styles.headerIcon, opacity: chatBusy ? 0.4 : 1, cursor: chatBusy ? 'default' : 'pointer' }}
+            style={{ ...panel.iconButton, opacity: chatBusy ? 0.4 : 1, cursor: chatBusy ? 'default' : 'pointer' }}
             disabled={chatBusy}
             onClick={() => { void removeThread() }}
             title={chatBusy ? 'Wait until this chat is done working' : 'Delete this thread'}
             aria-label="Delete this thread"
-          ><UIIcon name="trash" size={13} /></button>
-        )}
-        {threads.length > 0 && (
-          <button
-            style={styles.headerButton}
-            onClick={() => onViewChange(null)}
-            title="See every thread in this chat"
-          >
-            <span>All threads</span>
-            <span style={styles.count}>{threads.length}</span>
-          </button>
+          ><UIIcon name="trash" size={14} /></button>
         )}
       </div>
 
@@ -412,72 +406,60 @@ export const ThreadPanel: React.FC<Props> = ({
   )
 }
 
-/** Every thread in the chat, newest activity first. */
-const ThreadList: React.FC<{
+/** Back from one side chat to the list of them. */
+export const SideChatBack: React.FC<{ onClick: () => void }> = ({ onClick }) => (
+  <button style={panel.iconButton} onClick={onClick} title="All side chats" aria-label="All side chats">
+    <span style={{ display: 'inline-flex', transform: 'rotate(180deg)' }}><UIIcon name="chevron" size={15} /></span>
+  </button>
+)
+
+/** Everything asked beside the main chat: its threads, newest activity first,
+ *  and the quick questions, which only read. */
+const SideChatList: React.FC<{
   threads: ThreadInfo[]
   runningThreads: ReadonlySet<string>
   onOpen: (threadId: string) => void
-}> = ({ threads, runningThreads, onOpen }) => {
+  quick: Props['quick']
+  onOpenQuick: () => void
+}> = ({ threads, runningThreads, onOpen, quick, onOpenQuick }) => {
   const ordered = [...threads].sort((a, b) => (b.lastReplyAt ?? 0) - (a.lastReplyAt ?? 0))
+  const row = (key: string, title: string, meta: string, running: boolean, onClick: () => void) => (
+    <button key={key} style={styles.listRow} onClick={onClick}>
+      <span style={styles.listTitle}>
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
+        {running && <span style={styles.dot} aria-label="Working" />}
+      </span>
+      <span style={styles.listMeta}>{meta}</span>
+    </button>
+  )
   return (
-    <div style={styles.root} aria-label="Threads">
-      <div style={styles.header}>
-        <span style={{ color: C.accent, display: 'inline-flex' }}><UIIcon name="thread" size={15} /></span>
-        <div style={styles.headerText}>
-          <div style={styles.title}>Threads</div>
-          <div style={styles.subtitle}>Side questions that stay out of the main chat</div>
+    <div style={panel.page} aria-label="Side chats">
+      {ordered.map(thread => row(
+        thread.id, thread.title,
+        `${messagesLabel(thread.messageCount)}${thread.lastReply ? ` · ${thread.lastReply}` : ''}`,
+        runningThreads.has(thread.id), () => onOpen(thread.id),
+      ))}
+      {row('quick', 'Quick questions', quick.count ? `Read only · ${quick.last ?? messagesLabel(quick.count)}` : 'Read only · ask without changing any file', quick.running, onOpenQuick)}
+      {ordered.length === 0 && (
+        <div style={panel.empty}>
+          Double-click a reply in the chat to start a thread about it. The main chat does not see what is said there.
         </div>
-      </div>
-      <div style={styles.body}>
-        {ordered.length === 0 && (
-          <div style={styles.empty}>
-            No threads yet. Double-click a reply in the chat to ask about it here, without adding to the main chat.
-          </div>
-        )}
-        {ordered.map(thread => (
-          <button key={thread.id} style={styles.listRow} onClick={() => onOpen(thread.id)}>
-            <span style={styles.listTitle}>
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{thread.title}</span>
-              {runningThreads.has(thread.id) && <span style={styles.dot} aria-label="Working" />}
-            </span>
-            <span style={styles.listMeta}>
-              {messagesLabel(thread.messageCount)}{thread.lastReply ? ` · ${thread.lastReply}` : ''}
-            </span>
-          </button>
-        ))}
-      </div>
+      )}
     </div>
   )
 }
 
 const styles: Record<string, React.CSSProperties> = {
   root: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: C.surface },
-  header: {
-    display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', flexShrink: 0,
-    borderBottom: `1px solid ${C.border}`,
-  },
   headerText: { flex: 1, minWidth: 0 },
-  title: { color: C.fg, fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   titleInput: {
     width: '100%', boxSizing: 'border-box', height: 22, padding: '0 6px', borderRadius: 5,
     border: `1px solid ${C.accent}`, outline: 'none', background: C.surface2, color: C.fg,
     fontSize: 13, fontWeight: 600, fontFamily: 'inherit',
   },
-  headerIcon: {
-    display: 'grid', placeItems: 'center', width: 24, height: 24, padding: 0, flexShrink: 0,
-    border: `1px solid ${C.border2}`, borderRadius: 6, background: 'transparent', color: C.fg2,
-  },
-  subtitle: { color: C.fg3, fontSize: 11, marginTop: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-  headerButton: {
-    display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0, height: 24, padding: '0 8px',
-    border: `1px solid ${C.border2}`, borderRadius: 6, background: 'transparent', color: C.fg2,
-    fontSize: 11, cursor: 'pointer',
-  },
-  count: { color: C.fg3 },
-  body: { flex: 1, minHeight: 0, overflowY: 'auto', padding: '12px 12px 8px' },
+  body: { flex: 1, minHeight: 0, overflowY: 'auto', padding: '12px 14px 8px' },
   anchorCard: {
-    marginBottom: 14, padding: '8px 10px', borderRadius: 8,
-    border: `1px solid ${C.border}`, borderLeft: `3px solid ${C.accent}`, background: C.surface2,
+    marginBottom: 14, paddingLeft: 10, borderLeft: `2px solid ${C.border2}`,
     color: C.fg2, fontSize: 13, lineHeight: 1.5, overflowWrap: 'anywhere',
   },
   anchorHead: {
@@ -513,7 +495,7 @@ const styles: Record<string, React.CSSProperties> = {
     alignSelf: 'flex-start', padding: '5px 14px', borderRadius: 6, border: 'none',
     background: C.accent, color: C.onAccent, fontSize: 12, fontWeight: 600, cursor: 'pointer',
   },
-  footer: { flexShrink: 0, padding: '8px 12px 10px', borderTop: `1px solid ${C.border}` },
+  footer: { flexShrink: 0, padding: '8px 14px 10px', borderTop: `1px solid ${C.border}` },
   note: { display: 'flex', alignItems: 'center', gap: 6, color: C.fg3, fontSize: 11, marginBottom: 6 },
   dot: { width: 6, height: 6, borderRadius: 3, background: C.accent, flexShrink: 0, display: 'inline-block' },
   queued: {
@@ -540,9 +522,9 @@ const styles: Record<string, React.CSSProperties> = {
   },
   identity: { color: C.fg3, fontSize: 10, marginTop: 5, paddingLeft: 2 },
   listRow: {
-    display: 'flex', flexDirection: 'column', gap: 3, width: '100%', textAlign: 'left', marginBottom: 6,
-    padding: '8px 10px', borderRadius: 8, border: `1px solid ${C.border}`, background: C.surface2, cursor: 'pointer',
+    display: 'flex', flexDirection: 'column', gap: 2, width: '100%', textAlign: 'left', padding: '10px 14px',
+    border: 'none', borderBottom: `1px solid ${C.border}`, background: 'transparent', cursor: 'pointer',
   },
   listTitle: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, color: C.fg, fontSize: 13, fontWeight: 600 },
-  listMeta: { color: C.fg3, fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  listMeta: { color: C.fg3, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
 }

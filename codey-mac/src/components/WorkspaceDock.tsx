@@ -5,16 +5,18 @@ import { BrowserPanel } from './BrowserPanel'
 import { TerminalPanel } from './TerminalPanel'
 import { UIIcon, type IconName } from './UIIcons'
 
-export type WorkspaceDockTool = 'overview' | 'thread' | 'terminal' | 'browser'
+/** The three pages about this chat are tabs; the two tools are icons. */
+export type WorkspaceDockTool = 'now' | 'files' | 'side' | 'terminal' | 'browser'
 
 interface Props {
   tool: WorkspaceDockTool
   width: number
-  overview: React.ReactNode
-  /** The chat's threads: one open thread, or the list of them. */
-  thread: React.ReactNode
-  /** How many threads the chat has, shown on the Threads button. */
-  threadCount?: number
+  /** The page of the open tab; not used for Terminal and Browser. */
+  page: React.ReactNode
+  /** Files this chat changed, shown on the Files tab. */
+  fileCount?: number
+  /** Threads plus quick questions, shown on the Side chats tab. */
+  sideCount?: number
   chatId: string
   workingDir?: string
   loginWait?: BrowserLoginWaitEvent | null
@@ -28,7 +30,7 @@ interface Props {
 }
 
 export const WorkspaceDock: React.FC<Props> = ({
-  tool, width, overview, thread, threadCount = 0, chatId, workingDir, loginWait, onConfirmLoginWait, onDismissLoginWait,
+  tool, width, page, fileCount = 0, sideCount = 0, chatId, workingDir, loginWait, onConfirmLoginWait, onDismissLoginWait,
   onSelectTool, onClose, onResize, onDockTerminalBottom, overlay = false,
 }) => {
   const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -56,11 +58,13 @@ export const WorkspaceDock: React.FC<Props> = ({
     <aside style={{ ...styles.root, width, ...(overlay ? styles.rootOverlay : null) }} aria-label="Chat workspace panel">
       <div style={styles.resizer} onPointerDown={startResize} title="Resize right panel" />
       <div style={styles.toolbar}>
-        <ToolButton tool="overview" active={tool === 'overview'} icon="overview" label="Overview" onSelect={onSelectTool} />
-        <ToolButton tool="thread" active={tool === 'thread'} icon="thread" label={threadCount ? `Threads (${threadCount})` : 'Threads'} badge={threadCount} onSelect={onSelectTool} />
+        <div style={styles.tabs} role="tablist" aria-label="About this chat">
+          <Tab tool="now" active={tool === 'now'} label="Now" onSelect={onSelectTool} />
+          <Tab tool="files" active={tool === 'files'} label="Files" count={fileCount} onSelect={onSelectTool} />
+          <Tab tool="side" active={tool === 'side'} label="Side chats" count={sideCount} onSelect={onSelectTool} />
+        </div>
         <ToolButton tool="terminal" active={tool === 'terminal'} icon="terminal" label="Terminal" onSelect={onSelectTool} />
         <ToolButton tool="browser" active={tool === 'browser'} icon="globe" label="Browser" onSelect={onSelectTool} />
-        <span style={styles.spacer} />
         {tool === 'terminal' && (
           <button style={styles.iconButton} onClick={onDockTerminalBottom} title="Move Terminal to bottom" aria-label="Move Terminal to bottom">
             <UIIcon name="panel-bottom" size={15} />
@@ -72,7 +76,7 @@ export const WorkspaceDock: React.FC<Props> = ({
       </div>
 
       <div style={styles.content}>
-        {tool === 'overview' ? overview : tool === 'thread' ? thread : tool === 'browser' ? (
+        {tool !== 'terminal' && tool !== 'browser' ? page : tool === 'browser' ? (
           <BrowserPanel
             chatId={chatId}
             embedded
@@ -98,15 +102,32 @@ export const WorkspaceDock: React.FC<Props> = ({
   )
 }
 
+const Tab: React.FC<{
+  tool: WorkspaceDockTool
+  active: boolean
+  label: string
+  /** Shown after the label; nothing is drawn for 0. */
+  count?: number
+  onSelect: (tool: WorkspaceDockTool) => void
+}> = ({ tool, active, label, count = 0, onSelect }) => (
+  <button
+    type="button"
+    role="tab"
+    aria-selected={active}
+    onClick={() => onSelect(tool)}
+    style={{ ...styles.tab, ...(active ? styles.tabActive : null) }}
+  >
+    {label}{count > 0 && <span style={styles.count}>{count}</span>}
+  </button>
+)
+
 const ToolButton: React.FC<{
   tool: WorkspaceDockTool
   active: boolean
   icon: IconName
   label: string
-  /** A small count on the button's corner; nothing is drawn for 0. */
-  badge?: number
   onSelect: (tool: WorkspaceDockTool) => void
-}> = ({ tool, active, icon, label, badge = 0, onSelect }) => (
+}> = ({ tool, active, icon, label, onSelect }) => (
   <button
     type="button"
     title={label}
@@ -116,7 +137,6 @@ const ToolButton: React.FC<{
     style={{ ...styles.toolButton, ...(active ? styles.toolButtonActive : null) }}
   >
     <UIIcon name={icon} size={16} />
-    {badge > 0 && <span style={styles.badge} aria-hidden>{badge > 9 ? '9+' : badge}</span>}
   </button>
 )
 
@@ -130,21 +150,24 @@ const styles: Record<string, React.CSSProperties> = {
   resizer: { position: 'absolute', left: -7, top: 0, bottom: 0, width: 14, cursor: 'col-resize', zIndex: 20 },
   toolbar: {
     minHeight: 43, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 4,
-    padding: '6px 8px', background: C.sidebarBg, borderBottom: `1px solid ${C.sidebarBorder}`,
+    padding: '6px 8px', background: C.surface, borderBottom: `1px solid ${C.border}`,
   },
   toolButton: {
-    position: 'relative', width: 31, height: 30, display: 'grid', placeItems: 'center',
-    padding: 0, color: C.fg3, background: 'transparent', border: '1px solid transparent',
-    borderRadius: 8, cursor: 'pointer',
+    width: 28, height: 28, display: 'grid', placeItems: 'center', flexShrink: 0,
+    padding: 0, color: C.fg2, background: 'transparent', border: 'none',
+    borderRadius: 6, cursor: 'pointer',
   },
-  toolButtonActive: { color: C.fg, background: C.accentDim },
-  badge: {
-    position: 'absolute', top: 1, right: 0, minWidth: 13, height: 13, padding: '0 3px', boxSizing: 'border-box',
-    borderRadius: 7, background: C.accent, color: C.onAccent, fontSize: 9, fontWeight: 700, lineHeight: '13px',
+  toolButtonActive: { color: C.fg, background: C.surface3 },
+  tabs: { flex: 1, minWidth: 0, display: 'flex', gap: 2 },
+  tab: {
+    minWidth: 0, height: 28, padding: '0 9px', border: 'none', borderRadius: 6, background: 'transparent',
+    color: C.fg3, fontSize: 13, cursor: 'pointer',
+    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
   },
-  spacer: { flex: 1 },
+  tabActive: { color: C.fg, background: C.surface3, fontWeight: 600 },
+  count: { marginLeft: 5, color: C.fg3, fontWeight: 400, fontVariantNumeric: 'tabular-nums' },
   iconButton: {
-    width: 29, height: 29, display: 'grid', placeItems: 'center', padding: 0,
+    width: 28, height: 28, display: 'grid', placeItems: 'center', padding: 0, flexShrink: 0,
     color: C.fg2, background: 'transparent', border: 'none', borderRadius: 6, cursor: 'pointer',
   },
   content: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' },

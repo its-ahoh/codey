@@ -20,8 +20,9 @@ import { FilePathCwd } from './FilePathLink'
 import { PairingModal } from './PairingModal'
 import { AttachmentPreview } from './AttachmentPreview'
 import { consumePendingPairing } from './pendingPairing'
-import { ChatContextPanel } from './ChatContextPanel'
-import type { ContextPanelTab } from './ChatContextPanel'
+import { NowPanel } from './NowPanel'
+import { FilesPanel, changedFileCount } from './FilesPanel'
+import { QuickQuestionView } from './QuickQuestionView'
 import { useQuickQuestion } from '../hooks/useQuickQuestion'
 import { parseTeamMessage } from './teamMessageFormat'
 import { groupMessages, isLatestChatMessage } from './teamGroup'
@@ -589,9 +590,10 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
   const slashMenuRef = useRef<HTMLDivElement>(null)
   const mentionMenuRef = useRef<HTMLDivElement>(null)
   const highlightRef = useRef<HTMLDivElement>(null)
-  const [panelTab, setPanelTab] = useState<ContextPanelTab>('current')
+  // Side chats tab: the quick questions are open instead of a thread or the list.
+  const [quickOpen, setQuickOpen] = useState(false)
   const qqInputRef = useRef<HTMLTextAreaElement>(null)
-  const { ask: askQuickQuestion } = useQuickQuestion()
+  const { ask: askQuickQuestion, getThread: getQuickThread } = useQuickQuestion()
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [pairings, setPairings] = useState<Array<{ channel: 'telegram'|'discord'|'imessage'; channelUserId: string }>>([])
   const [pairingModal, setPairingModal] = useState<null | 'telegram' | 'discord' | 'imessage'>(null)
@@ -1084,20 +1086,20 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
   }, [flight, chatId, queuedMessages.length, queuePaused])
-  // Refresh the Status task brief on each turn boundary — when a turn is sent
-  // and again when it completes — while the Status tab is open, so it reflects
-  // the live history. The tab-switch trigger alone misses these: nothing
-  // re-fires during a run, and a completed assistant message keeps its
-  // send-time timestamp so the staleness check can't see the finished turn.
+  // Refresh the task brief when a turn ends while the Now tab is open, so it
+  // reflects the finished work. Opening the tab alone misses this: a completed
+  // assistant message keeps its send-time timestamp, so the staleness check
+  // can't see the finished turn.
   // Key off the boolean (not `flight` itself, which churns every token).
   const turnActive = !!flight
+  const nowPageOpen = (rightPanelMode ?? (chat.contextPanelOpen ? 'now' : null)) === 'now'
   const prevTurnActiveRef = useRef(turnActive)
   useEffect(() => {
     const toggled = prevTurnActiveRef.current !== turnActive
     prevTurnActiveRef.current = turnActive
     if (!toggled) return
     if (!turnActive) void refreshGit()
-    if (!chat || panelTab !== 'task' || !statusPanelEnabled) return
+    if (turnActive || !nowPageOpen || !statusPanelEnabled) return
     const sharedDigestIsCurrent = !turnActive
       && !!chat.taskBrief?.teamTurnId
       && chat.messages.some(message =>
@@ -1105,7 +1107,7 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
     if (sharedDigestIsCurrent) return
     setTaskBriefLoading(true)
     generateTaskBrief(chat.id).finally(() => setTaskBriefLoading(false))
-  }, [turnActive, panelTab, chatId, statusPanelEnabled])
+  }, [turnActive, nowPageOpen, chatId, statusPanelEnabled])
   // Keep the per-chat draft store in sync so the current text/attachments are
   // preserved when ChatTab remounts on a chat switch. setDraft drops the entry
   // once both are empty (e.g. after send), so this also clears sent drafts.
@@ -1175,12 +1177,12 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
     const h = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === '\\') {
         e.preventDefault()
-        changeRightPanelMode((rightPanelMode ?? (chat?.contextPanelOpen ? 'overview' : null)) ? null : 'overview')
+        changeRightPanelMode((rightPanelMode ?? (chat?.contextPanelOpen ? 'now' : null)) ? null : 'now')
       } else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'j') {
         e.preventDefault()
         setBottomTerminalOpen(open => {
           const next = !open
-          if (next && rightPanelMode === 'terminal') changeRightPanelMode('overview')
+          if (next && rightPanelMode === 'terminal') changeRightPanelMode('now')
           return next
         })
       }
@@ -1220,19 +1222,8 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
     return null
   })()
   const selectedTurnId: string | null = followLatest ? latestAssistantId : selectedTurnIdState
-  const selectedTurnIndex: number | null = (() => {
-    if (!selectedTurnId) return null
-    let n = 0
-    for (const m of chat.messages) {
-      if (m.role === 'assistant') {
-        n++
-        if (m.id === selectedTurnId) return n
-      }
-    }
-    return null
-  })()
   const resolvedRightPanelMode: WorkspaceDockTool | null = rightPanelMode
-    ?? (chat?.contextPanelOpen ? 'overview' : null)
+    ?? (chat?.contextPanelOpen ? 'now' : null)
   const panelOpen = resolvedRightPanelMode !== null
   // An agent working in this chat's Terminal (the Terminal plugin): make sure
   // the user can see it. A Terminal already docked on the right stays there.
@@ -1242,8 +1233,11 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
     if (event.cwd && event.cwd !== workingDir) return
     setBottomTerminalOpen(true)
   }), [chatId, workingDir, terminalDockedRight])
-  const overviewOpen = resolvedRightPanelMode === 'overview'
-  const threadPanelOpen = resolvedRightPanelMode === 'thread'
+  // Now and Files both follow the selected turn.
+  const turnPageOpen = resolvedRightPanelMode === 'now' || resolvedRightPanelMode === 'files'
+  const threadPanelOpen = resolvedRightPanelMode === 'side' && !quickOpen
+  const toolCallTotal = chat.messages.reduce((n, m) => n + (m.toolCalls?.length ?? 0), 0)
+  const changedFiles = useMemo(() => changedFileCount(chat, workingDir), [chatId, toolCallTotal, workingDir]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // The Status sidecar floats over the chat's top-right when the panel is
   // closed (it's absolutely positioned, so it takes no layout space). The full
@@ -1603,8 +1597,8 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
   }
 
   const openQuickQuestion = (initial?: string) => {
-    changeRightPanelMode('overview')
-    setPanelTab('qq')
+    changeRightPanelMode('side')
+    setQuickOpen(true)
     if (initial && initial.trim()) {
       void askQuickQuestion(chat.id, initial.trim())
     } else {
@@ -1873,7 +1867,8 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
   // no view, the panel lists the chat's threads.
   const openThread = (view: ThreadView | null) => {
     setThreadView(view)
-    changeRightPanelMode('thread')
+    setQuickOpen(false)
+    changeRightPanelMode('side')
   }
   const showInChat = (messageId: string) => {
     setFollowLatest(false)
@@ -1928,7 +1923,8 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
     if (turn.queuedPosition) return `Queued (#${turn.queuedPosition})`
     if (turn.agentStatus === 'idle') return ''
     const live = statusLine({
-      checklist: chat.checklist,
+      // The list is the main conversation's plan, not a thread's.
+      checklist: turn === flight ? chat.checklist : undefined,
       entries: fullChat.messages.find(m => m.id === turn.assistantMessageId)?.toolCalls,
       format: formatHeadline,
       fallback: ACTIVITY_LABEL[turn.agentStatus],
@@ -1942,11 +1938,9 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
   const openChatTerminal = () => {
     if (!workingDir) return
     setBottomTerminalOpen(true)
-    if (resolvedRightPanelMode === 'terminal') changeRightPanelMode('overview')
+    if (resolvedRightPanelMode === 'terminal') changeRightPanelMode('now')
   }
 
-  const panelBotName = chat.selection.type === 'bot' ? chat.selection.name : undefined
-  const panelTeamName = chat.selection.type === 'team' ? chat.selection.name : undefined
   const runSettingsSummary = chat.selection.type === 'team'
     ? `${chat.selection.name ?? 'Team'} · per-runner routing`
     : [
@@ -1954,13 +1948,6 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
         effectiveAgent,
         effectiveModel ?? 'default model',
       ].filter(Boolean).join(' · ')
-  const [panelTeamGraph, setPanelTeamGraph] = useState<import('../../../packages/core/src/team-graph').TeamGraph | undefined>(undefined)
-  useEffect(() => {
-    if (!panelTeamName) { setPanelTeamGraph(undefined); return }
-    apiService.getGlobalTeams()
-      .then(teams => setPanelTeamGraph((teams[panelTeamName] as any)?.graph))
-      .catch(() => setPanelTeamGraph(undefined))
-  }, [panelTeamName])
 
   return (
     // Paths written in this chat's messages resolve against its working dir.
@@ -2005,7 +1992,7 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
         <div style={styles.headerActions}>
         <NotificationCenter />
         <button
-          onClick={() => changeRightPanelMode(panelOpen ? null : 'overview')}
+          onClick={() => changeRightPanelMode(panelOpen ? null : 'now')}
           style={styles.headerIcon}
           title={panelOpen ? 'Hide context panel (⌘\\)' : 'Show context panel (⌘\\)'}
           aria-label={panelOpen ? 'Hide context panel' : 'Show context panel'}
@@ -2194,7 +2181,7 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
             : msg === lastMsg)
           const memberState = botAvatarState(msg, memberActive)
           const isUser = msg.role === 'user'
-          const isSelected = !isUser && msg.id === selectedTurnId && overviewOpen
+          const isSelected = !isUser && msg.id === selectedTurnId && turnPageOpen
           const isEditing = isUser && editingMsgId === msg.id
           const anchoredThreads = threadsByAnchor.get(msg.id)
           const offerThread = !isEditing && canStartThread(fullChat, msg)
@@ -2215,7 +2202,6 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
                 // only becomes the selected turn, as before.
                 const view = threadViewForMessage(fullChat, msg)
                 if (view) openThread(view)
-                else if (overviewOpen) setPanelTab('current')
               }}
               style={{
                 display: 'flex', flexDirection: 'column',
@@ -3212,48 +3198,45 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
         </div>
       )}
       </div>
-      {/* Overview, Terminal, and Browser share this single right panel. On a
+      {/* The chat's own pages, Terminal, and Browser share this single right panel. On a
           narrow chat area it overlays the conversation, but remains bounded by
           this component so the native BrowserView cannot cover the app sidebar. */}
       {(() => {
         if (panelOpen && resolvedRightPanelMode) {
           const { overlay, width: effectiveWidth } = resolveWorkspaceDockLayout(containerWidth, rightPanelWidth)
-          const overview = (
-            <ChatContextPanel
+          const quickThread = getQuickThread(chatId)
+          const page = resolvedRightPanelMode === 'files' ? (
+            <FilesPanel
+              chat={chat}
+              workingDir={workingDir}
+              selectedTurnId={selectedTurnId}
+              onReveal={(p) => apiService.revealInFolder(p)}
+            />
+          ) : resolvedRightPanelMode !== 'side' ? (
+            <NowPanel
               chat={chat}
               selectedTurnId={selectedTurnId}
               followLatest={followLatest}
-              selectedTurnIndex={selectedTurnIndex}
-              effectiveAgent={effectiveAgent}
-              effectiveModel={effectiveModel}
-              botName={panelBotName}
-              teamName={panelTeamName}
-              teamGraph={panelTeamGraph}
-              workingDir={workingDir}
-              width={effectiveWidth}
-              embedded
               onFollowLatest={() => setFollowLatest(true)}
-              onClose={() => changeRightPanelMode(null)}
-              onResize={onRightPanelResize}
-              onRevealFile={(p) => apiService.revealInFolder(p)}
-              onScrollToStep={(mid, step) => {
-                document.getElementById(stepDomId(mid, step))?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-              }}
-              isTurnStreaming={!!flight && selectedTurnId === lastMsg?.id}
-              activeTab={panelTab}
-              onTabChange={setPanelTab}
-              qqInputRef={qqInputRef}
-              onAnswerNextAction={() => taRef.current?.focus()}
-              taskBriefLoading={taskBriefLoading}
-              statusPanelEnabled={statusPanelEnabled}
-              onTaskTabShown={async () => {
-                if (!statusPanelEnabled || !isTaskBriefStale(chat)) return
+              briefEnabled={statusPanelEnabled}
+              briefLoading={taskBriefLoading}
+              onShown={() => {
+                if (!statusPanelEnabled || turnActive || taskBriefLoading || !hasAssistantMsg || !isTaskBriefStale(chat)) return
                 setTaskBriefLoading(true)
-                try { await generateTaskBrief(chat.id) } finally { setTaskBriefLoading(false) }
+                generateTaskBrief(chat.id).finally(() => setTaskBriefLoading(false))
+              }}
+              onAnswer={(messageId) => {
+                if (messageId) showInChat(messageId)
+                taRef.current?.focus()
               }}
             />
-          )
-          const thread = (
+          ) : quickOpen ? (
+            <QuickQuestionView
+              chatId={chat.id}
+              inputRef={qqInputRef}
+              onBack={() => { setThreadView(null); setQuickOpen(false) }}
+            />
+          ) : (
             <ThreadPanel
               chat={fullChat}
               view={threadView}
@@ -3271,6 +3254,12 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
                   onDeny={() => resolvePermission(chatId, false, viewedThreadId)}
                 />
               ) : undefined}
+              quick={{
+                count: quickThread.messages.length,
+                last: [...quickThread.messages].reverse().find(m => m.role === 'user')?.content,
+                running: quickThread.inFlight,
+              }}
+              onOpenQuick={() => openQuickQuestion()}
               onShowInChat={showInChat}
             />
           )
@@ -3278,9 +3267,9 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
             <WorkspaceDock
               tool={resolvedRightPanelMode}
               width={effectiveWidth}
-              overview={overview}
-              thread={thread}
-              threadCount={threads.length}
+              page={page}
+              fileCount={changedFiles}
+              sideCount={threads.length + (quickThread.messages.length > 0 ? 1 : 0)}
               chatId={chat.id}
               workingDir={workingDir}
               loginWait={browserLoginWait}
@@ -3294,7 +3283,7 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
               onResize={onRightPanelResize}
               onDockTerminalBottom={() => {
                 setBottomTerminalOpen(true)
-                changeRightPanelMode('overview')
+                changeRightPanelMode('now')
               }}
               overlay={overlay}
             />
@@ -3315,7 +3304,7 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
             onRestore={() => setGlobalStatusSidecarHidden(false)}
             branchAhead={branchAhead}
             onCreatePr={() => setShowPrModal(true)}
-            onOpen={() => { changeRightPanelMode('overview'); setPanelTab('task') }}
+            onOpen={() => changeRightPanelMode('now')}
           />
         )
       })()}

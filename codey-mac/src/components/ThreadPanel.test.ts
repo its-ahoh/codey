@@ -44,7 +44,7 @@ const render = (view: ThreadView | null, extra: Partial<React.ComponentProps<typ
   renderToStaticMarkup(React.createElement(ThreadPanel, {
     chat: of, view, onViewChange: () => {}, runningThreads: new Set<string>(), statusLabel: '',
     identity: { agent: 'claude-code', model: 'small' }, isGatewayRunning: true, coreFailed: false,
-    renderLiveActivity: () => null, onShowInChat: () => {}, ...extra,
+    renderLiveActivity: () => null, onShowInChat: () => {}, quick: { count: 0, running: false }, onOpenQuick: () => {}, ...extra,
   }))
 
 describe('ThreadPanel', () => {
@@ -73,6 +73,11 @@ describe('ThreadPanel', () => {
     expect(html).toContain('Why a queue?')
     expect(html).toContain('2 messages · Because order matters')
     expect(render(null, {}, { ...chat, tasks: undefined })).toContain('Double-click a reply')
+  })
+
+  it('lists the quick questions beside the threads', () => {
+    expect(render(null)).toContain('Read only · ask without changing any file')
+    expect(render(null, { quick: { count: 2, last: 'What does this do?', running: false } })).toContain('Read only · What does this do?')
   })
 
   it('offers Stop only while this thread is the one working', () => {
