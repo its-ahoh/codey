@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react'
+import { notifyConfigChanged } from './configChanged'
 import { apiService } from '../services/api'
 import { C } from '../theme'
 import { fieldStyle, inputStyle, pageStyle, selectStyle, pillButton, Section, Toggle, unwrap } from './settingsAtoms'
@@ -506,6 +507,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({ isGatewayRunning }) =>
       await unwrap(await window.codey.models.rename(previousId, entry.model))
     }
     await unwrap(await window.codey.models.save(entry))
+    notifyConfigChanged()
     await reload()
     setCreating(false)
   }
@@ -518,12 +520,14 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({ isGatewayRunning }) =>
   const deleteModel = async (modelId: string) => {
     if (!confirm(`Delete model "${modelId}"?`)) return
     await unwrap(await window.codey.models.delete(modelId))
+    notifyConfigChanged()
     await reload()
   }
 
   const updateFallback = async (fb: FallbackCfg) => {
     setFallback(fb)
     await unwrap(await window.codey.fallback.set(fb))
+    notifyConfigChanged()
   }
 
   const updateAdvisor = async (next: { agent: string; model: string }) => {
@@ -548,6 +552,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({ isGatewayRunning }) =>
       agent: next.agent || undefined,
       model: next.model || undefined,
     }))
+    notifyConfigChanged()
   }
 
   const modelsFor = (agent: string | undefined) => {

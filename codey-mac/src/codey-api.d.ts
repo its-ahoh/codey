@@ -632,8 +632,10 @@ declare global {
         createBotGroup: (title: string, members: string[]) => Promise<IpcResult<Chat>>
         createTask: (chatId: string, title: string) => Promise<IpcResult<Chat>>
         createThread: (chatId: string, anchorMessageId: string, title: string) => Promise<IpcResult<{ chat: Chat; threadId: string }>>
+        renameThread: (chatId: string, threadId: string, title: string) => Promise<IpcResult<Chat>>
+        deleteThread: (chatId: string, threadId: string) => Promise<IpcResult<Chat>>
         send: (payload: { chatId: string; text: string; messageIds?: import('@codey/core').ChatTurnMessageIds; taskRoute?: import('@codey/core').ChatTaskRoute; attachments?: Array<{ id: string; name: string; path: string; mimeType: string; size: number }> }) => Promise<IpcResult<{ response: string; chatId: string; tokens?: number; durationSec?: number }>>
-        stop: (chatId: string) => Promise<IpcResult<boolean>>
+        stop: (chatId: string, threadId?: string) => Promise<IpcResult<boolean>>
         onResume: (handler: () => void) => () => void
         onEvent: (handler: (ev: ChatStreamEvent) => void) => () => void
         link: (chatId: string, channel: 'telegram' | 'discord' | 'imessage', channelUserId: string) => Promise<IpcResult<Chat>>

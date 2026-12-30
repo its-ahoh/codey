@@ -98,3 +98,23 @@ export function threadExecution<A extends string>(
   const agent = settings?.agent || main.agent;
   return { agent, model: settings?.model || (agent === main.agent ? main.model : undefined) };
 }
+
+/**
+ * The key one running turn is tracked under. The main conversation keeps the
+ * bare chat id; each thread gets its own, so a thread and the main
+ * conversation can run at the same time and be stopped apart.
+ */
+export function chatTurnKey(chatId: string, threadId?: string | null): string {
+  return threadId ? `${chatId}#${threadId}` : chatId;
+}
+
+/** The chat a turn key belongs to. */
+export function turnKeyChatId(key: string): string {
+  const at = key.indexOf('#');
+  return at < 0 ? key : key.slice(0, at);
+}
+
+/** Whether `key` is a turn of `chatId`: its main conversation or any thread. */
+export function isTurnOfChat(key: string, chatId: string): boolean {
+  return key === chatId || key.startsWith(`${chatId}#`);
+}

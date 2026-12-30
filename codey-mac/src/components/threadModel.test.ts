@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Chat, ChatMessage } from '../types'
-import { branchMessages, branchOfMessage, canStartThread, queuedForBranch, resolveThreadView, threadInfos, threadTitleFor, threadViewForMessage, threadViewKey } from './threadModel'
+import { branchMessages, branchOfMessage, canStartThread, resolveThreadView, threadInfos, threadTitleFor, threadViewForMessage, threadViewKey } from './threadModel'
 
 const msg = (id: string, role: 'user' | 'assistant', taskId?: string, extra: Partial<ChatMessage> = {}): ChatMessage =>
   ({ id, role, content: `${id} text`, timestamp: 1, isComplete: true, ...(taskId ? { taskId } : {}), ...extra })
@@ -90,19 +90,5 @@ describe('opening a thread from a message', () => {
     expect(threadViewKey(null)).toBe('')
     expect(threadViewKey({ kind: 'thread', threadId: 't1' })).toBe('t1')
     expect(threadViewKey({ kind: 'draft', anchorMessageId: 'a2' })).toBe('draft:a2')
-  })
-})
-
-describe('the shared queue', () => {
-  const queued = [
-    { id: 'q1', text: 'main' },
-    { id: 'q2', text: 'thread', taskRoute: { taskId: 't1' } },
-    { id: 'q3', text: 'main retry', taskRoute: { taskId: null } },
-    { id: 'q4', text: 'gone', taskRoute: { taskId: 'deleted' } },
-  ]
-  it('shows each composer only its own waiting prompts', () => {
-    expect(queuedForBranch(queued, chat, 't1').map(q => q.id)).toEqual(['q2'])
-    // Anything not bound to a live thread belongs to the main chat.
-    expect(queuedForBranch(queued, chat, null).map(q => q.id)).toEqual(['q1', 'q3', 'q4'])
   })
 })

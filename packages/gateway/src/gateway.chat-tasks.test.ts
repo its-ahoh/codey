@@ -689,4 +689,53 @@ describe('thread execution', () => {
     expect(run.mock.calls.at(-1)![0]).toBe('codex');
     expect(calls.at(-1)!.model).toMatchObject({ model: 'big' });
   });
+
+  it('runs a thread and the main chat at the same time, and stops each on its own', async () => {
+    const { gateway, manager } = setup();
+    const chat = manager.create({ workspaceName: 'main' });
+    const events: any[] = [];
+    const send = (text: string, taskId?: string, ids?: { userMessageId: string; assistantMessageId: string }) =>
+      gateway.sendToChat(chat.id, text, ev => { events.push(ev); }, undefined, undefined, taskId ? { taskId } : undefined, ids);
+    await send('MAIN PLAN', undefined, { userMessageId: 'u1', assistantMessageId: 'a1' });
+    const { threadId } = await gateway.createChatThread(chat.id, 'a1', 'Why?');
+
+    // Both turns now park inside the agent until released.
+    const release: Record<string, () => void> = {};
+    const prompts: string[] = [];
+    Object.assign(gateway, {
+      runWithFallback: (_agent: string, request: AgentRequest) => new Promise(resolve => {
+        prompts.push(request.prompt);
+        const who = request.prompt.includes('THREAD QUESTION') ? 'thread' : 'main';
+        release[who] = () => resolve({ success: true, output: `${who} answer`, sessionId: who });
+      }),
+    });
+    events.length = 0;
+    const threadTurn = send('THREAD QUESTION', threadId);
+    const mainTurn = send('MAIN AGAIN');
+    await vi.waitFor(() => expect(Object.keys(release).sort()).toEqual(['main', 'thread']));
+
+    const aborts = (gateway as any).chatAborts as Map<string, AbortController>;
+    expect([...aborts.keys()].sort()).toEqual([chat.id, `${chat.id}#${threadId}`].sort());
+    // The main chat started while the thread was working in the same folder.
+    expect(prompts.find(p => p.includes('MAIN AGAIN'))).toContain('Leave changes you did not make alone');
+    expect(prompts.find(p => p.includes('THREAD QUESTION'))).toContain('Leave changes you did not make alone');
+    // The chat as a whole is busy, so the thread cannot be deleted under it.
+    await expect(gateway.deleteChatThread(chat.id, threadId)).rejects.toThrow('Wait for the current turn');
+
+    // Stop reaches only the conversation it was pressed on.
+    expect(gateway.stopChat(chat.id, threadId)).toBe(true);
+    expect(aborts.get(`${chat.id}#${threadId}`)!.signal.aborted).toBe(true);
+    expect(aborts.get(chat.id)!.signal.aborted).toBe(false);
+
+    release.thread(); release.main();
+    await Promise.all([threadTurn.catch(() => {}), mainTurn]);
+    expect(aborts.size).toBe(0);
+    // Every event of the thread's turn says which thread it is; the main chat's say nothing.
+    const done = events.filter(ev => ev.type === 'done' || ev.type === 'stopped');
+    expect(done.map(ev => ev.threadId).sort((a, b) => String(a).localeCompare(String(b)))).toEqual([threadId, undefined].sort((a, b) => String(a).localeCompare(String(b))));
+    expect(gateway.stopChat(chat.id, threadId)).toBe(false);
+
+    await gateway.deleteChatThread(chat.id, threadId);
+    expect(manager.get(chat.id)!.messages.some(m => m.taskId === threadId)).toBe(false);
+  });
 });

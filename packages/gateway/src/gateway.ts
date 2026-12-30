@@ -6,7 +6,7 @@ import { inheritWorktreeMemory } from './worktree-memory';
 import { CoMemoClient, type AgentRunLeaseProvider } from '@codey/core';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { chatTaskForMessage } from './automatic-chat-task';
-import { chatTaskContext, chatSessionScope, chatUsesSessionScope, isThreadTask, mainConversation, threadExecution, revertCodexTurns, forkOpenCodeSession, forkPiSession, type ChatTaskRoute, type ChatTurnMessageIds } from '@codey/core';
+import { chatTaskContext, chatSessionScope, chatUsesSessionScope, isThreadTask, chatTurnKey, isTurnOfChat, mainConversation, threadExecution, revertCodexTurns, forkOpenCodeSession, forkPiSession, type ChatTaskRoute, type ChatTurnMessageIds } from '@codey/core';
 import { publishTeamFinal, composeTeamFinal, planTeamFooter, isSoloRun, parseTeamResultLines, teamStepRecords, TeamStepRecord } from './team-finalizer';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -70,6 +70,8 @@ interface DirectoryResolveResult {
 
 /** Max advisor escalation rounds per single-agent turn (solo advisor). */
 const SOLO_ADVISOR_MAX_ROUNDS = 2;
+/** Told to both sides when a thread and the main conversation share a folder. */
+const SHARED_FOLDER_NOTE = '[Another conversation of this chat may be working in the same folder at the same time. Leave changes you did not make alone: do not undo, overwrite or clean them up.]\n';
 
 /** A failed run may be retried this many times before fallback routing starts. */
 export const MAX_NETWORK_RETRIES = 5;
@@ -388,7 +390,15 @@ export class Codey {
     return chat;
   }
 
+  /** Running turns by `chatTurnKey`: one for a chat's main conversation and
+   *  one per thread, so they can run at the same time. */
   private chatAborts: Map<string, AbortController> = new Map();
+
+  /** Whether any turn of this chat is running: its main conversation or a thread. */
+  private chatHasTurn(chatId: string): boolean {
+    for (const key of this.chatAborts.keys()) if (isTurnOfChat(key, chatId)) return true;
+    return false;
+  }
   private parallelResumes = new Map<string, (answer: string) => Promise<void>>();
   private activeParallelRuns = new Map<string, ParallelTeamRunner>();
   private turnQueue: TurnQueue;
@@ -1046,7 +1056,7 @@ export class Codey {
   }
 
   public async updateBotGroup(chatId: string, names: string[]): Promise<Chat> {
-    const active = this.chatAborts.has(chatId) || (this.pendingChatTurns.get(chatId) ?? 0) > 0;
+    const active = this.chatHasTurn(chatId) || (this.pendingChatTurns.get(chatId) ?? 0) > 0;
     return this.chatManager.updateBotGroup(chatId, this.resolveBotGroupMembers(names), active);
   }
 
@@ -1088,6 +1098,18 @@ export class Codey {
     return this.chatManager.createTask(chatId, title);
   }
 
+  public async renameChatThread(chatId: string, threadId: string, title: string): Promise<Chat> {
+    return this.chatManager.renameThread(chatId, threadId, title);
+  }
+
+  /** Delete a thread and everything said in it. Refused while the chat runs. */
+  public async deleteChatThread(chatId: string, threadId: string): Promise<Chat> {
+    if (this.chatHasTurn(chatId) || this.pendingChatTurns?.has(chatId)) {
+      throw new Error('Wait for the current turn to finish, or stop it first.');
+    }
+    return this.chatManager.deleteThread(chatId, threadId);
+  }
+
   /** Start a thread branched from `anchorMessageId`. See `ChatManager.createThread`. */
   public async createChatThread(chatId: string, anchorMessageId: string, title: string): Promise<{ chat: Chat; threadId: string }> {
     return this.chatManager.createThread(chatId, anchorMessageId, title);
@@ -1105,7 +1127,7 @@ export class Codey {
 
   public async deleteChat(chatId: string): Promise<void> {
     const chat = await this.getChat(chatId);
-    if (this.chatAborts.has(chatId)) throw new Error('Wait for the current agent turn to finish before deleting this chat');
+    if (this.chatHasTurn(chatId)) throw new Error('Wait for the current agent turn to finish before deleting this chat');
     // Undo refs live in the shared repository, not the worktree: drop them first.
     if (chat.chatWorkspace) await deleteChatRefs(chat.chatWorkspace.repositoryRoot, chatId).catch(() => 0);
     else if (chat.messages.some(m => m.turnFiles?.length)) {
@@ -1202,7 +1224,7 @@ export class Codey {
   public async createChatWorktree(chatId: string, worktreeName: string): Promise<Chat> {
     const chat = await this.getChat(chatId);
     if (chat.chatWorkspace) throw new Error(`This chat already owns the worktree "${chat.chatWorkspace.name ?? path.basename(chat.chatWorkspace.worktreePath)}"`);
-    if (this.chatAborts.has(chatId)) throw new Error('Wait for the current agent turn to finish before creating a worktree');
+    if (this.chatHasTurn(chatId)) throw new Error('Wait for the current agent turn to finish before creating a worktree');
     const previousMode = chat.executionMode ?? 'shared-checkout';
     // Logged so a chat that turns out to be bound to a worktree can be traced
     // back to this explicit UI action rather than to agent-side adoption.
@@ -1220,7 +1242,7 @@ export class Codey {
    *  switches back to the shared checkout so the operation is reversible. */
   public async setChatExecutionMode(chatId: string, mode: NonNullable<Chat['executionMode']>): Promise<Chat> {
     const chat = await this.getChat(chatId);
-    if (this.chatAborts.has(chatId)) throw new Error('Wait for the current agent turn to finish before switching checkout mode');
+    if (this.chatHasTurn(chatId)) throw new Error('Wait for the current agent turn to finish before switching checkout mode');
     if (mode === 'isolated-worktree') {
       if (!chat.chatWorkspace) throw new Error('Create and name a worktree first');
       this.chatManager.setExecutionMode(chatId, mode);
@@ -1234,7 +1256,7 @@ export class Codey {
    * deleting the chat must therefore never remove it. */
   public async bindChatToWorktree(chatId: string, worktreePath: string, expectedBranch?: string): Promise<Chat> {
     const chat = await this.getChat(chatId);
-    if (this.chatAborts.has(chatId)) throw new Error('Wait for the current agent turn to finish before switching worktrees');
+    if (this.chatHasTurn(chatId)) throw new Error('Wait for the current agent turn to finish before switching worktrees');
     const binding = await resolveRegisteredWorktreeBinding({
       workspaceWorkingDir: this.resolveWorkspaceWorkingDir(chat.workspaceName),
       worktreePath,
@@ -6559,7 +6581,7 @@ Example: /model gpt-4.1 write a Python script`;
     if (!chat.agent && !this.hasDefaultAgent()) throw new Error(NO_AGENT_MESSAGE);
     const answeringTeam = chat.pendingTeam && !/^\s*\//.test(userTextParam) && !origin?.skillInvoke;
     // Keep the current/paused task's members and session scope intact.
-    if (!answeringTeam && !this.chatAborts.has(chatId) && chat.botChat?.pendingMembers) {
+    if (!answeringTeam && !this.chatHasTurn(chatId) && chat.botChat?.pendingMembers) {
       chat = this.chatManager.applyPendingBotGroupMembers(chatId);
     }
     const directTaskChat = chat.selection.type !== 'team' && chat.botChat?.kind !== 'group' && !chat.pendingTeam && chat.kind !== 'automation';
@@ -6745,8 +6767,15 @@ Example: /model gpt-4.1 write a Python script`;
     // Panel still shows advisor routing reasons after a chat reload (info
     // events come from team-mode orchestration via direct sink calls and
     // never go through onStatus, so they would otherwise vanish on persist).
+    // Set for a turn that runs in a thread. A thread has its own run handle,
+    // so it and the main conversation run side by side and Stop reaches only
+    // the one it was pressed on.
+    const threadId = isThreadTask(chat.tasks?.find(t => t.id === taskId)) ? taskId : undefined;
     const sink: ChatStreamSink = (ev) => {
       if (ev.type === 'done') ev = { ...ev, taskId: taskId ?? null, tasks: chat.tasks };
+      // Say which thread an event belongs to, so the app can keep a thread's
+      // run apart from a main-conversation run going on at the same time.
+      if (threadId) ev = { ...ev, threadId };
       if (ev.type === 'team_start') { activeTeamId = ev.teamTurnId; activeTeamName = ev.teamName; }
       if (ev.type === 'team_termination') teamTermination = ev.reason;
       if (ev.type === 'info') {
@@ -6843,8 +6872,9 @@ Example: /model gpt-4.1 write a Python script`;
     // for it, the client falls back to clearing its own spinner, and the turn
     // then starts anyway. Only claim the slot when no other run owns it, so a
     // second turn queued behind a running one can't steal its abort handle.
-    const ownsAbort = !this.chatAborts.has(chatId);
-    if (ownsAbort) this.chatAborts.set(chatId, abortController);
+    const abortKey = chatTurnKey(chatId, threadId);
+    const ownsAbort = !this.chatAborts.has(abortKey);
+    if (ownsAbort) this.chatAborts.set(abortKey, abortController);
 
     // Queue if at capacity
     if ((this.chatSemaphore as any).running >= (this.chatSemaphore as any).max) {
@@ -6856,12 +6886,12 @@ Example: /model gpt-4.1 write a Python script`;
       // Stopped while queued: nothing has run and no user message is persisted
       // yet, so just hand the prompt back for the input box.
       this.chatSemaphore.release();
-      if (this.chatAborts.get(chatId) === abortController) this.chatAborts.delete(chatId);
+      if (this.chatAborts.get(abortKey) === abortController) this.chatAborts.delete(abortKey);
       sink({ type: 'stopped', chatId, userMessageId: '', text: userText });
       return { response: '', chatId };
     }
 
-    this.chatAborts.set(chatId, abortController);
+    this.chatAborts.set(abortKey, abortController);
 
     const started = Date.now();
 
@@ -6938,7 +6968,7 @@ Example: /model gpt-4.1 write a Python script`;
       } catch (err) {
         // Nothing below runs, so give back the slot and the abort handle here.
         this.chatSemaphore.release();
-        if (this.chatAborts.get(chatId) === abortController) this.chatAborts.delete(chatId);
+        if (this.chatAborts.get(abortKey) === abortController) this.chatAborts.delete(abortKey);
         const msg = `Could not rewind the agent after undo: ${(err as Error).message}`;
         sink({ type: 'error', chatId, message: msg });
         throw err;
@@ -6956,8 +6986,10 @@ Example: /model gpt-4.1 write a Python script`;
         : isThreadTask(task)
           // The history above the branch point is the main conversation; say
           // so, or the agent reads the thread as that conversation carrying on.
-          ? `[Side thread: ${task.title}]\n[This is a side thread the user branched off the main conversation. Its replies stay in the thread and the main conversation does not see them.]\n`
-          : `[Current task: ${task.title}]\n`);
+          ? `[Side thread: ${task.title}]\n[This is a side thread the user branched off the main conversation. Its replies stay in the thread and the main conversation does not see them.]\n${SHARED_FOLDER_NOTE}`
+          : `[Current task: ${task.title}]\n`)
+      // A thread of this chat is running in the same folder right now.
+      + (!threadId && [...this.chatAborts.keys()].some(key => key !== abortKey && isTurnOfChat(key, chatId)) ? SHARED_FOLDER_NOTE : '');
     const canResume = !isTeamTurn;
     const warmAnchor = canResume
       ? this.chatManager.getSessionAnchor(chatId, agent, scopeKey)
@@ -7136,10 +7168,12 @@ Example: /model gpt-4.1 write a Python script`;
         if (parsed.type === 'checklist' && parsed.checklist?.length) {
           // Persist so a client that adopts this run mid-flight (or reloads)
           // sees the list without waiting for the agent's next revision.
-          this.chatManager.setChecklist(chatId, parsed.checklist);
+          // The status panel shows the main conversation's list; a thread's
+          // own plan must not replace it.
+          if (!threadId) this.chatManager.setChecklist(chatId, parsed.checklist);
         }
         const event = chatStreamEventForStatus(chatId, parsed, writes, writeDiffs);
-        if (event) sink(event);
+        if (event && !(threadId && event.type === 'checklist')) sink(event);
       }).catch(() => { /* a status update must never break the turn */ });
     };
     const finishTeam = async (reason?: string, stopped = false, context?: string): Promise<ChatMessage | null> => {
@@ -7719,8 +7753,8 @@ Example: /model gpt-4.1 write a Python script`;
         this.logger.warn(`[checkpoints] could not record the stray turn in ${chatId}: ${(err as Error).message}`);
       }
       this.chatSemaphore.release();
-      if (this.chatAborts.get(chatId) === abortController) {
-        this.chatAborts.delete(chatId);
+      if (this.chatAborts.get(abortKey) === abortController) {
+        this.chatAborts.delete(abortKey);
       }
     }
   }
@@ -7919,7 +7953,7 @@ Example: /model gpt-4.1 write a Python script`;
    * that arrives later waits for `chatRestores` (see `sendToChat`).
    */
   private async withRestoreLock<T>(chatId: string, fn: () => Promise<T>): Promise<T> {
-    if (this.chatAborts.has(chatId) || this.pendingChatTurns?.has(chatId)) {
+    if (this.chatHasTurn(chatId) || this.pendingChatTurns?.has(chatId)) {
       throw new Error('Wait for the current turn to finish, or stop it first.');
     }
     if (this.chatRestores.has(chatId)) throw new Error('Another undo or redo is still running.');
@@ -7936,7 +7970,7 @@ Example: /model gpt-4.1 write a Python script`;
   /** Why `messageId` cannot be undone right now, or null when it can. */
   private async undoBlocker(chat: Chat, messageId: string): Promise<string | null> {
     if (chat.executionMode !== 'isolated-worktree') return 'Undo only works in chats that run in their own worktree.';
-    if (this.chatAborts.has(chat.id) || this.pendingChatTurns?.has(chat.id)) return 'Wait for the current turn to finish, or stop it first.';
+    if (this.chatHasTurn(chat.id) || this.pendingChatTurns?.has(chat.id)) return 'Wait for the current turn to finish, or stop it first.';
     const target = chat.messages.find(m => m.id === messageId);
     if (!target?.checkpoint) return 'This turn has no undo point.';
     if (target.checkpoint.undone) return 'This turn is already undone.';
@@ -7954,7 +7988,7 @@ Example: /model gpt-4.1 write a Python script`;
     const chat = this.chatManager.get(chatId);
     if (!chat) return { ok: false, reason: 'Chat not found.', turns: 0, files: 0 };
     if (chat.executionMode !== 'isolated-worktree') {
-      if (this.chatAborts.has(chatId) || this.pendingChatTurns?.has(chatId)) {
+      if (this.chatHasTurn(chatId) || this.pendingChatTurns?.has(chatId)) {
         return { ok: false, reason: 'Wait for the current turn to finish, or stop it first.', turns: 0, files: 0 };
       }
       const plan = await this.sharedUndoPlan(chat, messageId);
@@ -8110,19 +8144,22 @@ Example: /model gpt-4.1 write a Python script`;
   }
 
   /**
-   * Cancel an in-flight chat turn. Returns true if a run was aborted.
+   * Cancel an in-flight chat turn. Returns true if a run was aborted. With a
+   * `threadId` only that thread stops; without one only the main conversation
+   * does, so stopping one never takes the other down with it.
    */
-  stopChat(chatId: string): boolean {
-    const runner = this.activeParallelRuns.get(chatId);
+  stopChat(chatId: string, threadId?: string): boolean {
+    const key = chatTurnKey(chatId, threadId);
+    const runner = threadId ? undefined : this.activeParallelRuns.get(chatId);
     if (runner) {
       void runner.stop('user_cancel', 'user cancelled the discussion');
       // Also abort the surrounding chat turn so the prompt is rolled back
       // and the 'stopped' event fires from runChatTurn's abort branch.
-      const c = this.chatAborts.get(chatId);
+      const c = this.chatAborts.get(key);
       if (c) c.abort();
       return true;
     }
-    const controller = this.chatAborts.get(chatId);
+    const controller = this.chatAborts.get(key);
     if (!controller) return false;
     controller.abort();
     return true;

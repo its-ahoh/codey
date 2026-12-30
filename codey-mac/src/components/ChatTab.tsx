@@ -11,7 +11,8 @@ import { chatOwnedPrUrl } from './chatPrUrl'
 import type { Chat, ChatMessage, ChatSelection, FileAttachment } from '../types'
 import type { TeamConfigRaw } from '../../../packages/core/src/workspace'
 import { apiService, BotDto } from '../services/api'
-import { useChats } from '../hooks/useChats'
+import { useChats, chatFlight as chatFlightOf, type QueuedMessage } from '../hooks/useChats'
+import { onConfigChanged } from './configChanged'
 import { C } from '../theme'
 import { Markdown } from './Markdown'
 import { LinkPreviewCards } from './LinkPreviewCards'
@@ -74,10 +75,12 @@ import { useVoiceTurn } from '../hooks/useVoiceTurn'
 import { VoiceMeter } from './VoiceMeter'
 import { ChatMessageNavigator, navigationItemsFor } from './ChatMessageNavigator'
 import { EffortLevelLabel, EffortSlider } from './EffortSlider'
-import { BranchBusyNote, ThreadChips } from './ChatThreads'
+import { ThreadChips } from './ChatThreads'
 import { ThreadPanel } from './ThreadPanel'
-import { branchMessages, branchOfMessage, canStartThread, queuedForBranch, resolveThreadView, threadInfos, threadViewForMessage, type ThreadInfo, type ThreadView } from './threadModel'
-import { threadExecution } from '../../../packages/core/src/chat-tasks'
+import { branchMessages, canStartThread, resolveThreadView, threadInfos, threadViewForMessage, type ThreadInfo, type ThreadView } from './threadModel'
+import { chatTurnKey, threadExecution } from '../../../packages/core/src/chat-tasks'
+
+const NO_QUEUED: QueuedMessage[] = []
 
 const EDITOR_LOGOS: Partial<Record<string, string>> = {
   vscode: vscodeLogo,
@@ -495,26 +498,24 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
 }) => {
   const outerRef = useRef<HTMLDivElement>(null)
   const { state, createChat, renameChat, sendMessage, removeQueuedMessage, resumeQueue, stopChat, clearRestore, setSelection, setAgentModel, setEffort, setExecutionMode, bindWorktree, createWorktree, setPullRequest, setContextPanelOpen, setSoloAdvisor, linkChannel, unlinkChannel, resolvePermission, generateTaskBrief, undoTurn, redoTurn } = useChats()
-  // A chat runs one turn at a time across all its branches. `flight` is that
-  // turn only when it belongs to the main conversation: while a thread works
-  // this column is at rest, and its Stop / Esc must not reach the thread.
-  const chatFlight = state.inFlight[chatId]
-  const flightBranch = chatFlight
-    ? branchOfMessage(fullChat, chatFlight.assistantMessageId) ?? branchOfMessage(fullChat, chatFlight.userMessageId)
-    : undefined
-  const flight = chatFlight && flightBranch === null ? chatFlight : undefined
-  const threadFlight = chatFlight && flightBranch ? chatFlight : undefined
+  // The main conversation and each thread run their own turns, side by side.
+  // `flight` is the main conversation's: this column's Stop / Esc never reach
+  // a thread. `chatFlight` is any of them, for what needs the whole chat idle.
+  const flight = state.inFlight[chatId]
+  const chatFlight = chatFlightOf(state.inFlight, chatId)
   const threads = useMemo(() => threadInfos(fullChat), [fullChat])
+  const runningThreadKey = threads.filter(t => state.inFlight[chatTurnKey(chatId, t.id)]).map(t => t.id).join(' ')
+  const runningThreads = useMemo(() => new Set(runningThreadKey ? runningThreadKey.split(' ') : []), [runningThreadKey])
+  const viewedThreadId = threadView?.kind === 'thread' ? threadView.threadId : undefined
+  const viewedThreadKey = viewedThreadId ? chatTurnKey(chatId, viewedThreadId) : undefined
+  const threadFlight = viewedThreadKey ? state.inFlight[viewedThreadKey] : undefined
   const threadsByAnchor = useMemo(() => {
     const map = new Map<string, ThreadInfo[]>()
     for (const thread of threads) map.set(thread.anchorMessageId, [...(map.get(thread.anchorMessageId) ?? []), thread])
     return map
   }, [threads])
-  // The chat's queue is shared with its threads; this composer shows its own part.
-  const queuedMessages = useMemo(
-    () => queuedForBranch(state.queuedMessages[chatId] ?? [], fullChat, null),
-    [state.queuedMessages, chatId, fullChat],
-  )
+  // The main conversation's own queue; each thread keeps its own.
+  const queuedMessages = state.queuedMessages[chatId] ?? NO_QUEUED
   // A stop holds the queue instead of emptying it, so these prompts stay put
   // until you resume them, send something new, or drop them one by one.
   const queuePaused = !!state.pausedQueues[chatId]
@@ -927,6 +928,10 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
     && gitStatus.branch !== (gitStatus.defaultBranch ?? 'main')
     && gitStatus.branch !== 'HEAD'
     && (gitStatus.ahead == null || gitStatus.ahead > 0)
+  // Bumped when Settings saves, so models, defaults and the Threads setting
+  // are read again here without reopening the chat.
+  const [configVersion, setConfigVersion] = useState(0)
+  useEffect(() => onConfigChanged(() => setConfigVersion(v => v + 1)), [])
   useEffect(() => {
     if (!isGatewayRunning) return
     ;(async () => {
@@ -966,7 +971,7 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
         } catch { /* leave the effort dropdown on its medium baseline */ }
       } catch { /* surface via dropdown placeholders */ }
     })()
-  }, [isGatewayRunning])
+  }, [isGatewayRunning, configVersion])
   const lastMsg = chat?.messages?.[chat.messages.length - 1]
   const renderItems = useMemo(() => groupMessages(chat?.messages ?? []), [chat?.messages])
   // Messages of undone turns are dimmed. The first user message of each undo
@@ -1844,7 +1849,8 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
   // Retry and edit-and-resend both re-run a past user message. They append a
   // new turn rather than rewriting history: the agent keeps the whole
   // conversation as context, and the transcript stays an honest record.
-  // Retry, edit and undo wait for a running thread too: a chat runs one turn at a time.
+  // Retry, edit and undo wait for a running thread too: undo rewrites the
+  // folder, which a thread working in it must not have pulled from under it.
   const canResend = isGatewayRunning && !coreFailed && !chatFlight && !orphaned
   const resendMessage = async (text: string, attachments?: FileAttachment[], taskId?: string) => {
     if (!canResend) return
@@ -2493,8 +2499,6 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
               {msg.role === 'assistant'
                 && isLatestChatMessage(msg, chat.messages)
                 && state.pendingPermissions[chatId]
-                // A request raised by a running thread is answered in the thread.
-                && !threadFlight
                 && (
                   <PermissionCard
                     toolNames={state.pendingPermissions[chatId]}
@@ -2601,7 +2605,7 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
                 <div style={{ paddingLeft: TURN_TEXT_INSET - MESSAGE_ROW_INSET, alignSelf: 'stretch' }}>
                   <ThreadChips
                     threads={anchoredThreads}
-                    runningBranch={flightBranch}
+                    running={runningThreads}
                     onOpen={threadId => openThread({ kind: 'thread', threadId })}
                   />
                 </div>
@@ -2624,14 +2628,6 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
           {statusLabel && (
             <div style={styles.typingRow}>
               <ShimmerStatus label={statusLabel} />
-            </div>
-          )}
-          {threadFlight && flightBranch && (
-            <div style={styles.typingRow}>
-            <BranchBusyNote
-              label={`The thread "${threads.find(t => t.id === flightBranch)?.title ?? ''}"`}
-              onView={() => openThread({ kind: 'thread', threadId: flightBranch })}
-            />
             </div>
           )}
         </div>
@@ -3253,17 +3249,17 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
               chat={fullChat}
               view={threadView}
               onViewChange={setThreadView}
-              runningBranch={flightBranch}
+              runningThreads={runningThreads}
               statusLabel={statusLabelFor(threadFlight)}
               identity={threadIdentity}
               isGatewayRunning={isGatewayRunning}
               coreFailed={!!coreFailed}
               renderLiveActivity={message => <LiveActivity toolCalls={message.toolCalls} />}
-              permissionCard={threadFlight && state.pendingPermissions[chatId] ? (
+              permissionCard={viewedThreadKey && state.pendingPermissions[viewedThreadKey] ? (
                 <PermissionCard
-                  toolNames={state.pendingPermissions[chatId]}
-                  onAllow={() => resolvePermission(chatId, true)}
-                  onDeny={() => resolvePermission(chatId, false)}
+                  toolNames={state.pendingPermissions[viewedThreadKey]}
+                  onAllow={() => resolvePermission(chatId, true, viewedThreadId)}
+                  onDeny={() => resolvePermission(chatId, false, viewedThreadId)}
                 />
               ) : undefined}
               onShowInChat={showInChat}

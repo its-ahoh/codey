@@ -100,19 +100,3 @@ export function threadViewForMessage(chat: Chat, message: ChatMessage): ThreadVi
   if (existing.length) return { kind: 'thread', threadId: existing[existing.length - 1].id }
   return canStartThread(chat, message) ? { kind: 'draft', anchorMessageId: message.id } : null
 }
-
-/**
- * Prompts waiting behind the running turn, for one branch: a thread id, or
- * null for the main conversation. A chat has one queue, shared by all its
- * branches, so each composer shows only its own part of it.
- */
-export function queuedForBranch<T extends { taskRoute?: { taskId?: string | null } }>(
-  queued: T[], chat: Pick<Chat, 'tasks'>, branch: string | null,
-): T[] {
-  const threads = chatThreadIds(chat)
-  return queued.filter(message => {
-    const taskId = message.taskRoute?.taskId
-    const messageBranch = taskId && threads.has(taskId) ? taskId : null
-    return messageBranch === branch
-  })
-}

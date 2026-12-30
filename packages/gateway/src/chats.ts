@@ -355,6 +355,46 @@ export class ChatManager {
     return { chat, threadId };
   }
 
+  renameThread(chatId: string, threadId: string, title: string): Chat {
+    const chat = this.requireChat(chatId);
+    const thread = chat.tasks?.find(t => t.id === threadId);
+    if (!isThreadTask(thread)) throw new Error('Thread not found in this chat.');
+    title = title.trim();
+    if (!title || title.length > 120) throw new Error('Thread name must contain 1 to 120 characters.');
+    thread!.title = title;
+    this.persist(chat);
+    return chat;
+  }
+
+  /**
+   * Delete a thread with its messages and its CLI sessions. The main
+   * conversation never saw the thread, so nothing there changes.
+   */
+  deleteThread(chatId: string, threadId: string): Chat {
+    const chat = this.requireChat(chatId);
+    if (!isThreadTask(chat.tasks?.find(t => t.id === threadId))) throw new Error('Thread not found in this chat.');
+    const gone = new Set(chat.messages.filter(m => m.taskId === threadId).map(m => m.id));
+    chat.messages = chat.messages.filter(m => !gone.has(m.id));
+    chat.tasks = chat.tasks!.filter(t => t.id !== threadId);
+    if (chat.tasks.length === 0) delete chat.tasks;
+    // Session scopes start with the task id (see `chatSessionScope`).
+    const ownsScope = (scopeKey?: string) => !!scopeKey && scopeKey.startsWith(`${JSON.stringify(threadId)},`, 1);
+    if (chat.sessionAnchors) {
+      chat.sessionAnchors = chat.sessionAnchors.filter(anchor => !ownsScope(anchor.scopeKey));
+      if (chat.sessionAnchors.length === 0) delete chat.sessionAnchors;
+    }
+    if (chat.sessionAnchor && ownsScope(chat.sessionAnchor.scopeKey)) delete chat.sessionAnchor;
+    if (chat.pendingRewind && gone.has(chat.pendingRewind.fromMessageId)) delete chat.pendingRewind;
+    // Task transcripts are named by position in `tasks`, which just shifted.
+    // They are rewritten on every use, so drop them all rather than leave
+    // one behind under another thread's name.
+    try { fs.rmSync(path.join(this.chatsDir(chat.workspaceName), `${chat.id}.tasks`), { recursive: true, force: true }); } catch { /* rebuilt on next use */ }
+    chat.updatedAt = Date.now();
+    this.persist(chat);
+    this.rewriteTranscript(chat);
+    return chat;
+  }
+
   updateBotGroup(chatId: string, members: string[], active = false): Chat {
     const chat = this.requireChat(chatId);
     if (chat.botChat?.kind !== 'group') throw new Error('This conversation is not a Bot group.');

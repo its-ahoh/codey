@@ -1,4 +1,5 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { chatTurnKey } from '../../../packages/core/src/chat-tasks'
 import { C } from '../theme'
 import { useChats } from '../hooks/useChats'
 import type { Chat, ChatMessage } from '../types'
@@ -8,7 +9,7 @@ import { TurnHeader } from './TurnHeader'
 import { UIIcon } from './UIIcons'
 import { composerPlaceholder } from './coreOfflineView'
 import {
-  branchMessages, canStartThread, queuedForBranch, threadInfos, threadTitleFor, threadViewKey,
+  branchMessages, canStartThread, threadInfos, threadTitleFor, threadViewKey,
   type ThreadInfo, type ThreadView,
 } from './threadModel'
 
@@ -18,9 +19,9 @@ interface Props {
   /** The thread on screen; null shows the chat's list of threads. */
   view: ThreadView | null
   onViewChange: (view: ThreadView | null) => void
-  /** Branch with a turn running: a thread id, null for main, undefined for none. */
-  runningBranch: string | null | undefined
-  /** What the running turn is doing, when that turn is this thread's. */
+  /** Threads with a turn running. Each runs apart from the main chat and from the others. */
+  runningThreads: ReadonlySet<string>
+  /** What this thread's running turn is doing. */
   statusLabel: string
   /** The agent + model a thread runs on, for the optimistic reply and the footer. */
   identity: { agent?: ChatMessage['agent']; model?: string }
@@ -28,7 +29,7 @@ interface Props {
   coreFailed: boolean
   /** The live tool line of a streaming reply; drawn by the chat so both columns match. */
   renderLiveActivity: (message: ChatMessage) => React.ReactNode
-  /** The pending permission request, when the running turn is this thread's. */
+  /** This thread's pending permission request. */
   permissionCard?: React.ReactNode
   /** Scroll the main chat to the message this thread branched from. */
   onShowInChat: (messageId: string) => void
@@ -48,10 +49,10 @@ const ANCHOR_FOLD_CHARS = 420
  * composer, so nothing typed here can land in the main chat by accident.
  */
 export const ThreadPanel: React.FC<Props> = ({
-  chat, view, onViewChange, runningBranch, statusLabel, identity,
+  chat, view, onViewChange, runningThreads, statusLabel, identity,
   isGatewayRunning, coreFailed, renderLiveActivity, permissionCard, onShowInChat,
 }) => {
-  const { state, sendMessage, createThread, stopChat, removeQueuedMessage } = useChats()
+  const { state, sendMessage, createThread, renameThread, deleteThread, stopChat, removeQueuedMessage, resumeQueue, clearRestore } = useChats()
   const threads = useMemo(() => threadInfos(chat), [chat])
   const viewKey = threadViewKey(view)
   const threadId = view?.kind === 'thread' ? view.threadId : undefined
@@ -61,9 +62,12 @@ export const ThreadPanel: React.FC<Props> = ({
   const anchor = branch.find(m => m.id === anchorId)
   const replies = branch.filter(m => m.id !== anchorId)
   const lastReply = replies[replies.length - 1]
-  const running = !!threadId && runningBranch === threadId
-  const otherBranchRunning = runningBranch !== undefined && !running
-  const queued = threadId ? queuedForBranch(state.queuedMessages[chat.id] ?? [], chat, threadId) : []
+  const running = !!threadId && runningThreads.has(threadId)
+  // A thread has its own turn, queue and pause, kept under its own key.
+  const lane = threadId ? chatTurnKey(chat.id, threadId) : undefined
+  const queued = (lane && state.queuedMessages[lane]) || []
+  const queuePaused = !!lane && !!state.pausedQueues[lane]
+  const chatBusy = runningThreads.size > 0 || !!state.inFlight[chat.id]
 
   // One draft per thread, so a half-typed question survives a look at another.
   const [drafts, setDrafts] = useState<Record<string, string>>({})
@@ -78,6 +82,31 @@ export const ThreadPanel: React.FC<Props> = ({
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const stickRef = useRef(true)
   const disabled = !isGatewayRunning || coreFailed
+  const [renaming, setRenaming] = useState<string | null>(null)
+
+  // A stopped turn hands its prompt back, so it can be edited and sent again.
+  const restoreText = lane ? state.pendingRestores[lane] : undefined
+  useEffect(() => {
+    if (restoreText === undefined || !threadId) return
+    setDrafts(prev => ({ ...prev, [viewKey]: restoreText }))
+    clearRestore(chat.id, threadId)
+    inputRef.current?.focus()
+  }, [restoreText]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const saveName = async () => {
+    const title = (renaming ?? '').trim()
+    setRenaming(null)
+    if (!threadId || !title || title === thread?.title) return
+    try { await renameThread(chat.id, threadId, title) } catch (err) { setError((err as Error).message) }
+  }
+  const removeThread = async () => {
+    if (!threadId || !thread) return
+    if (!window.confirm(`Delete the thread "${thread.title}"? Its messages are deleted for good. The main chat stays as it is.`)) return
+    try {
+      await deleteThread(chat.id, threadId)
+      onViewChange(null)
+    } catch (err) { setError((err as Error).message) }
+  }
 
   // Opening a thread lands on its newest message with the composer ready.
   useLayoutEffect(() => {
@@ -86,6 +115,7 @@ export const ThreadPanel: React.FC<Props> = ({
     if (body) body.scrollTop = body.scrollHeight
     setError('')
     setPicked([])
+    setRenaming(null)
     if (view) inputRef.current?.focus()
   }, [viewKey]) // eslint-disable-line react-hooks/exhaustive-deps
   // New messages and streaming growth follow the bottom, unless the reader scrolled up.
@@ -128,7 +158,7 @@ export const ThreadPanel: React.FC<Props> = ({
     return (
       <ThreadList
         threads={threads}
-        runningBranch={runningBranch}
+        runningThreads={runningThreads}
         onOpen={id => onViewChange({ kind: 'thread', threadId: id })}
       />
     )
@@ -145,7 +175,28 @@ export const ThreadPanel: React.FC<Props> = ({
       <div style={styles.header}>
         <span style={{ color: C.accent, display: 'inline-flex' }}><UIIcon name="thread" size={15} /></span>
         <div style={styles.headerText}>
-          <div style={styles.title} title={thread?.title ?? 'New thread'}>{thread?.title ?? 'New thread'}</div>
+          {renaming !== null ? (
+            <input
+              autoFocus
+              value={renaming}
+              maxLength={120}
+              aria-label="Thread name"
+              style={styles.titleInput}
+              onChange={event => setRenaming(event.target.value)}
+              onBlur={() => { void saveName() }}
+              onKeyDown={event => {
+                event.stopPropagation()
+                if (event.key === 'Enter') { event.preventDefault(); void saveName() }
+                if (event.key === 'Escape') setRenaming(null)
+              }}
+            />
+          ) : (
+            <div
+              style={{ ...styles.title, cursor: thread ? 'text' : 'default' }}
+              title={thread ? 'Click to rename' : 'New thread'}
+              onClick={() => { if (thread) setRenaming(thread.title) }}
+            >{thread?.title ?? 'New thread'}</div>
+          )}
           <div style={styles.subtitle}>
             {thread ? messagesLabel(thread.messageCount) : 'Not started yet'}
             {' · the main chat does not see this'}
@@ -160,6 +211,15 @@ export const ThreadPanel: React.FC<Props> = ({
             <UIIcon name="plus" size={13} />
             <span>New</span>
           </button>
+        )}
+        {thread && (
+          <button
+            style={{ ...styles.headerIcon, opacity: chatBusy ? 0.4 : 1, cursor: chatBusy ? 'default' : 'pointer' }}
+            disabled={chatBusy}
+            onClick={() => { void removeThread() }}
+            title={chatBusy ? 'Wait until this chat is done working' : 'Delete this thread'}
+            aria-label="Delete this thread"
+          ><UIIcon name="trash" size={13} /></button>
         )}
         {threads.length > 0 && (
           <button
@@ -270,7 +330,7 @@ export const ThreadPanel: React.FC<Props> = ({
                   ))}
                 </div>
               )}
-              {streaming && permissionCard}
+              {isLast && !isUser && permissionCard}
               {!streaming && <div style={{ ...styles.time, textAlign: isUser ? 'right' : 'left' }}>{fmtTime(msg.timestamp)}</div>}
             </div>
           )
@@ -281,10 +341,10 @@ export const ThreadPanel: React.FC<Props> = ({
       </div>
 
       <div style={styles.footer}>
-        {otherBranchRunning && (
+        {queuePaused && (
           <div style={styles.note}>
-            <span style={styles.dot} />
-            {runningBranch === null ? 'The main chat' : 'Another thread'} is working. What you send here waits for it.
+            <span>Paused. These wait until you resume or send something new.</span>
+            <button style={styles.linkButton} onClick={() => resumeQueue(chat.id, threadId)}>Resume</button>
           </div>
         )}
         {queued.map(message => (
@@ -292,7 +352,7 @@ export const ThreadPanel: React.FC<Props> = ({
             <span style={styles.queuedText}>{message.text}</span>
             <button
               style={styles.iconButton}
-              onClick={() => removeQueuedMessage(chat.id, message.id)}
+              onClick={() => removeQueuedMessage(chat.id, message.id, threadId)}
               title="Remove from queue"
               aria-label="Remove from queue"
             ><UIIcon name="close" size={12} /></button>
@@ -305,14 +365,14 @@ export const ThreadPanel: React.FC<Props> = ({
             value={input}
             rows={1}
             disabled={disabled}
-            placeholder={composerPlaceholder({ coreFailed, isGatewayRunning, isSending: runningBranch !== undefined, inThread: true })}
+            placeholder={composerPlaceholder({ coreFailed, isGatewayRunning, isSending: running, inThread: true })}
             onChange={event => setInput(event.target.value)}
             onKeyDown={event => {
               if (event.key === 'Escape') {
                 // Esc here is about this thread. Left to bubble, it would
                 // reach the chat's own handler and stop the main chat's turn.
                 event.stopPropagation()
-                if (running) stopChat(chat.id)
+                if (running || (queued.length > 0 && !queuePaused)) stopChat(chat.id, threadId)
                 return
               }
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -323,7 +383,7 @@ export const ThreadPanel: React.FC<Props> = ({
             style={styles.textarea}
           />
           {running ? (
-            <button style={{ ...styles.send, background: C.red }} onClick={() => stopChat(chat.id)} title="Stop this thread (Esc)" aria-label="Stop this thread">
+            <button style={{ ...styles.send, background: C.red }} onClick={() => stopChat(chat.id, threadId)} title="Stop this thread (Esc)" aria-label="Stop this thread">
               <svg width={11} height={11} viewBox="0 0 24 24" fill={C.onAccent}><rect x="4" y="4" width="16" height="16" rx="2" /></svg>
             </button>
           ) : (
@@ -349,9 +409,9 @@ export const ThreadPanel: React.FC<Props> = ({
 /** Every thread in the chat, newest activity first. */
 const ThreadList: React.FC<{
   threads: ThreadInfo[]
-  runningBranch: string | null | undefined
+  runningThreads: ReadonlySet<string>
   onOpen: (threadId: string) => void
-}> = ({ threads, runningBranch, onOpen }) => {
+}> = ({ threads, runningThreads, onOpen }) => {
   const ordered = [...threads].sort((a, b) => (b.lastReplyAt ?? 0) - (a.lastReplyAt ?? 0))
   return (
     <div style={styles.root} aria-label="Threads">
@@ -372,7 +432,7 @@ const ThreadList: React.FC<{
           <button key={thread.id} style={styles.listRow} onClick={() => onOpen(thread.id)}>
             <span style={styles.listTitle}>
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{thread.title}</span>
-              {runningBranch === thread.id && <span style={styles.dot} aria-label="Working" />}
+              {runningThreads.has(thread.id) && <span style={styles.dot} aria-label="Working" />}
             </span>
             <span style={styles.listMeta}>
               {messagesLabel(thread.messageCount)}{thread.lastReply ? ` · ${thread.lastReply}` : ''}
@@ -392,6 +452,15 @@ const styles: Record<string, React.CSSProperties> = {
   },
   headerText: { flex: 1, minWidth: 0 },
   title: { color: C.fg, fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  titleInput: {
+    width: '100%', boxSizing: 'border-box', height: 22, padding: '0 6px', borderRadius: 5,
+    border: `1px solid ${C.accent}`, outline: 'none', background: C.surface2, color: C.fg,
+    fontSize: 13, fontWeight: 600, fontFamily: 'inherit',
+  },
+  headerIcon: {
+    display: 'grid', placeItems: 'center', width: 24, height: 24, padding: 0, flexShrink: 0,
+    border: `1px solid ${C.border2}`, borderRadius: 6, background: 'transparent', color: C.fg2,
+  },
   subtitle: { color: C.fg3, fontSize: 11, marginTop: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   headerButton: {
     display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0, height: 24, padding: '0 8px',

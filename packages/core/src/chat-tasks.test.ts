@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat } from './types/chat';
-import { chatSessionScope, chatTaskContext, chatThreadIds, chatUsesSessionScope, mainConversation, resolveChatTask, threadExecution } from './chat-tasks';
+import { chatSessionScope, chatTaskContext, chatThreadIds, chatUsesSessionScope, mainConversation, resolveChatTask, threadExecution, chatTurnKey, turnKeyChatId, isTurnOfChat } from './chat-tasks';
 
 const chat: Chat = {
   id: 'chat', title: 'Alice', workspaceName: 'main', selection: { type: 'bot', name: 'alice' },
@@ -105,5 +105,17 @@ describe('threads', () => {
     expect(chatUsesSessionScope(threaded, 't1')).toBe(true);
     // A chat with a plain task keeps scoping every conversation, as before.
     expect(chatUsesSessionScope(chat, undefined)).toBe(true);
+  });
+  it('keys a thread\'s turn apart from the main conversation\'s', () => {
+    expect(chatTurnKey('c1')).toBe('c1');
+    expect(chatTurnKey('c1', null)).toBe('c1');
+    expect(chatTurnKey('c1', 't1')).toBe('c1#t1');
+    expect(turnKeyChatId('c1#t1')).toBe('c1');
+    expect(turnKeyChatId('c1')).toBe('c1');
+    expect(isTurnOfChat('c1', 'c1')).toBe(true);
+    expect(isTurnOfChat('c1#t1', 'c1')).toBe(true);
+    // Another chat whose id merely starts the same way is not this chat.
+    expect(isTurnOfChat('c10', 'c1')).toBe(false);
+    expect(isTurnOfChat('c10#t1', 'c1')).toBe(false);
   });
 });

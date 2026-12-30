@@ -278,7 +278,9 @@ contextBridge.exposeInMainWorld('codey', {
     createThread: (chatId: string, anchorMessageId: string, title: string) => ipcRenderer.invoke('chats:create-thread', chatId, anchorMessageId, title),
     send: (payload: { chatId: string; text: string; messageIds?: import('@codey/core').ChatTurnMessageIds; attachments?: any[]; taskRoute?: import('@codey/core').ChatTaskRoute }) =>
       ipcRenderer.invoke('chats:send', payload),
-    stop: (chatId: string) => ipcRenderer.invoke('chats:stop', chatId),
+    renameThread: (chatId: string, threadId: string, title: string) => ipcRenderer.invoke('chats:rename-thread', chatId, threadId, title),
+    deleteThread: (chatId: string, threadId: string) => ipcRenderer.invoke('chats:delete-thread', chatId, threadId),
+    stop: (chatId: string, threadId?: string) => ipcRenderer.invoke('chats:stop', chatId, threadId),
     onResume: (handler: () => void) => {
       const listener = () => handler()
       ipcRenderer.on('chats:resume', listener)

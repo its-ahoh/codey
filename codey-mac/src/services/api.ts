@@ -178,8 +178,12 @@ export const apiService = {
       unwrap(await window.codey.chats.createThread(chatId, anchorMessageId, title)),
     send: async (chatId: string, text: string, attachments?: { id: string; name: string; path: string; mimeType: string; size: number }[], taskRoute?: import('@codey/core').ChatTaskRoute, messageIds?: import('@codey/core').ChatTurnMessageIds): Promise<{ response: string; chatId: string; tokens?: number; durationSec?: number }> =>
       unwrap(await window.codey.chats.send({ chatId, text, attachments, taskRoute, messageIds })),
-    stop: async (chatId: string): Promise<boolean> =>
-      unwrap(await window.codey.chats.stop(chatId)),
+    renameThread: async (chatId: string, threadId: string, title: string): Promise<Chat> =>
+      unwrap(await window.codey.chats.renameThread(chatId, threadId, title)),
+    deleteThread: async (chatId: string, threadId: string): Promise<Chat> =>
+      unwrap(await window.codey.chats.deleteThread(chatId, threadId)),
+    stop: async (chatId: string, threadId?: string): Promise<boolean> =>
+      unwrap(await window.codey.chats.stop(chatId, threadId)),
     onEvent: (handler: (ev: ChatStreamEvent) => void): (() => void) =>
       window.codey.chats.onEvent(handler),
   },

@@ -1,7 +1,7 @@
 import { SidebarFooter, SidebarAction, SidebarSearch, type SidebarCommonProps } from './SidebarNavigation'
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useChats } from '../hooks/useChats'
+import { useChats, chatFlight } from '../hooks/useChats'
 import { pollWhileVisible } from '../hooks/pollWhileVisible'
 import { apiService } from '../services/api'
 import type { Chat } from '../types'
@@ -437,7 +437,7 @@ export const ChatListPanel: React.FC<Props> = ({ onOpenSettings, onOpenAutomatio
             0,
           )
           const runningCount = groups[ws].reduce(
-            (count, chat) => count + (state.inFlight[chat.id] ? 1 : 0),
+            (count, chat) => count + (chatFlight(state.inFlight, chat.id) ? 1 : 0),
             0,
           )
           const attentionCount = groups[ws].reduce(
@@ -537,7 +537,7 @@ export const ChatListPanel: React.FC<Props> = ({ onOpenSettings, onOpenAutomatio
               </div>
               {!collapsed && groups[ws].slice(0, shown).map(chat => {
                 const active = chat.id === activeChatId
-                const flight = state.inFlight[chat.id]
+                const flight = chatFlight(state.inFlight, chat.id)
                 const unread = !!state.unreadChats[chat.id]
                 const isRenaming = renamingId === chat.id
                 const orphaned = workspaces.length > 0 && !workspaces.includes(chat.workspaceName)
@@ -675,7 +675,7 @@ export const ChatListPanel: React.FC<Props> = ({ onOpenSettings, onOpenAutomatio
       {hoverCard && hoverCardChat && !wsMenu && !chatMenu && renamingId !== hoverCard.chatId && (
         <ChatHoverCard
           view={buildChatHoverCard(hoverCardChat, {
-            activity: state.inFlight[hoverCard.chatId]?.agentStatus,
+            activity: chatFlight(state.inFlight, hoverCard.chatId)?.agentStatus,
             pendingPermissions: state.pendingPermissions[hoverCard.chatId],
             unread: !!state.unreadChats[hoverCard.chatId],
             checkout: hoverCard.checkout,

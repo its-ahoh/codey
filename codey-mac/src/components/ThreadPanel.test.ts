@@ -4,14 +4,23 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Chat, ChatMessage } from '../types'
 import type { ThreadView } from './threadModel'
 
-const queuedMessages: Record<string, Array<{ id: string; text: string; taskRoute?: { taskId?: string | null } }>> = {}
+const state: {
+  queuedMessages: Record<string, Array<{ id: string; text: string }>>
+  pausedQueues: Record<string, true>
+  inFlight: Record<string, unknown>
+  pendingRestores: Record<string, string>
+} = { queuedMessages: {}, pausedQueues: {}, inFlight: {}, pendingRestores: {} }
 vi.mock('../hooks/useChats', () => ({
   useChats: () => ({
-    state: { queuedMessages },
+    state,
     sendMessage: async () => {},
     createThread: async () => 't-new',
+    renameThread: async () => {},
+    deleteThread: async () => {},
     stopChat: () => {},
     removeQueuedMessage: () => {},
+    resumeQueue: () => {},
+    clearRestore: () => {},
   }),
 }))
 
@@ -32,7 +41,7 @@ const chat: Chat = {
 
 const render = (view: ThreadView | null, extra: Partial<React.ComponentProps<typeof ThreadPanel>> = {}, of: Chat = chat) =>
   renderToStaticMarkup(React.createElement(ThreadPanel, {
-    chat: of, view, onViewChange: () => {}, runningBranch: undefined, statusLabel: '',
+    chat: of, view, onViewChange: () => {}, runningThreads: new Set<string>(), statusLabel: '',
     identity: { agent: 'claude-code', model: 'small' }, isGatewayRunning: true, coreFailed: false,
     renderLiveActivity: () => null, onShowInChat: () => {}, ...extra,
   }))
@@ -66,18 +75,39 @@ describe('ThreadPanel', () => {
   })
 
   it('offers Stop only while this thread is the one working', () => {
-    expect(render({ kind: 'thread', threadId: 't1' }, { runningBranch: 't1', statusLabel: 'Thinking…' })).toContain('Stop this thread')
-    const waiting = render({ kind: 'thread', threadId: 't1' }, { runningBranch: null })
-    expect(waiting).not.toContain('Stop this thread')
-    expect(waiting).toContain('The main chat is working. What you send here waits for it.')
-    expect(waiting).toContain('Queue the next message')
+    expect(render({ kind: 'thread', threadId: 't1' }, { runningThreads: new Set(['t1']), statusLabel: 'Thinking…' })).toContain('Stop this thread')
+    // The main chat working does not hold this thread back.
+    state.inFlight.c = {}
+    const idle = render({ kind: 'thread', threadId: 't1' })
+    delete state.inFlight.c
+    expect(idle).not.toContain('Stop this thread')
+    expect(idle).not.toContain('waits for it')
+    expect(idle).toContain('Reply in this thread')
   })
 
   it('shows what is waiting to be sent in this thread, and nothing from the main chat', () => {
-    queuedMessages.c = [{ id: 'q1', text: 'MAIN QUEUED' }, { id: 'q2', text: 'THREAD QUEUED', taskRoute: { taskId: 't1' } }]
-    const html = render({ kind: 'thread', threadId: 't1' }, { runningBranch: null })
-    delete queuedMessages.c
+    state.queuedMessages.c = [{ id: 'q1', text: 'MAIN QUEUED' }]
+    state.queuedMessages['c#t1'] = [{ id: 'q2', text: 'THREAD QUEUED' }]
+    state.pausedQueues['c#t1'] = true
+    const html = render({ kind: 'thread', threadId: 't1' })
+    state.queuedMessages = {}
+    state.pausedQueues = {}
     expect(html).toContain('THREAD QUEUED')
     expect(html).not.toContain('MAIN QUEUED')
+    expect(html).toContain('Resume')
+  })
+
+  it('lets a thread be renamed and deleted, but not deleted while the chat works', () => {
+    const idle = render({ kind: 'thread', threadId: 't1' })
+    expect(idle).toContain('Click to rename')
+    expect(idle).toContain('title="Delete this thread"')
+    expect(render({ kind: 'thread', threadId: 't1' }, { runningThreads: new Set(['t1']) })).toContain('Wait until this chat is done working')
+    // A thread that does not exist yet has nothing to delete.
+    expect(render({ kind: 'draft', anchorMessageId: 'a2' })).not.toContain('Delete this thread')
+  })
+
+  it('shows a permission request under the thread\'s last reply', () => {
+    const html = render({ kind: 'thread', threadId: 't1' }, { permissionCard: React.createElement('div', null, 'ALLOW TOOLS?') })
+    expect(html).toContain('ALLOW TOOLS?')
   })
 })

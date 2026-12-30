@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { ChatManager } from './chats';
-import { chatTaskContext } from '@codey/core';
+import { chatTaskContext, chatSessionScope } from '@codey/core';
 import { buildChatBootstrapPrompt, buildChatCatchupPrompt } from './chat-runner';
 
 const roots: string[] = [];
@@ -123,5 +123,39 @@ describe('threads', () => {
     manager.appendMessage(chat.id, { id: 't1', role: 'assistant', content: 'Reply', timestamp: 3, taskId: threadId });
     expect(() => manager.createThread(chat.id, 't1', 'Nested')).toThrow('inside another thread');
     expect(chat.tasks).toHaveLength(1);
+  });
+  it('renames a thread and rejects an empty name', () => {
+    const { root, manager, chat } = threaded();
+    const { threadId } = manager.createThread(chat.id, 'a1', 'First');
+    manager.renameThread(chat.id, threadId, '  Queue questions  ');
+    expect(new ChatManager(root).get(chat.id)!.tasks![0].title).toBe('Queue questions');
+    expect(() => manager.renameThread(chat.id, threadId, '   ')).toThrow('1 to 120');
+    expect(() => manager.renameThread(chat.id, 'nope', 'x')).toThrow('Thread not found');
+  });
+  it('deletes a thread with its messages and sessions, and leaves the rest alone', () => {
+    const { root, manager, chat } = threaded();
+    const gone = manager.createThread(chat.id, 'a1', 'Gone').threadId;
+    const kept = manager.createThread(chat.id, 'a1', 'Kept').threadId;
+    manager.appendMessage(chat.id, { id: 'g1', role: 'user', content: 'GONE QUESTION', timestamp: 3, taskId: gone });
+    manager.appendMessage(chat.id, { id: 'k1', role: 'user', content: 'KEPT QUESTION', timestamp: 4, taskId: kept });
+    const scope = (taskId: string | undefined) => chatSessionScope(chat, taskId, '/repo');
+    manager.setSessionAnchor(chat.id, { agent: 'codex', sessionId: 'main', scopeKey: undefined, createdAt: 1 } as any);
+    manager.setSessionAnchor(chat.id, { agent: 'codex', sessionId: 'gone', scopeKey: scope(gone), createdAt: 1 } as any);
+    manager.setSessionAnchor(chat.id, { agent: 'codex', sessionId: 'kept', scopeKey: scope(kept), createdAt: 1 } as any);
+    manager.taskTranscriptPath(chat.id, gone);
+
+    manager.deleteThread(chat.id, gone);
+
+    const reloaded = new ChatManager(root).get(chat.id)!;
+    expect(reloaded.tasks!.map(t => t.title)).toEqual(['Kept']);
+    expect(reloaded.messages.map(m => m.id)).toEqual(['u1', 'a1', 'k1']);
+    expect((reloaded.sessionAnchors ?? []).map(a => a.sessionId).sort()).toEqual(['kept', 'main']);
+    // The kept thread's transcript is rebuilt under its new position.
+    expect(fs.readFileSync(manager.taskTranscriptPath(chat.id, kept)!, 'utf8')).toContain('KEPT QUESTION');
+    expect(fs.readFileSync(manager.transcriptPath(chat.id)!, 'utf8')).not.toContain('GONE QUESTION');
+    expect(() => manager.deleteThread(chat.id, gone)).toThrow('Thread not found');
+
+    manager.deleteThread(chat.id, kept);
+    expect(manager.get(chat.id)!.tasks).toBeUndefined();
   });
 });

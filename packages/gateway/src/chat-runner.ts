@@ -41,7 +41,7 @@ export const SOLO_ADVISOR_INSTRUCTION =
   'model will give you guidance, then you continue). Do not use this line unless you ' +
   'are genuinely blocked.';
 
-export type ChatStreamEvent =
+type ChatStreamEventBody =
   | { type: 'bot_interaction'; chatId: string; message: ChatMessage }
   | { type: 'chat_redirect'; chatId: string; chat: Chat; target: Chat }
   | { type: 'team_final'; chatId: string; message: ChatMessage }
@@ -65,6 +65,9 @@ export type ChatStreamEvent =
   | { type: 'stopped'; chatId: string; userMessageId: string; text: string }
   | { type: 'error'; chatId: string; message: string }
   | { type: 'permission_denials'; chatId: string; denials: Array<{ toolName: string; toolInput?: Record<string, unknown> }> };
+
+/** `threadId` is set on every event of a turn that runs in a thread. */
+export type ChatStreamEvent = ChatStreamEventBody & { threadId?: string };
 
 export type ChatStreamSink = (e: ChatStreamEvent) => void;
 

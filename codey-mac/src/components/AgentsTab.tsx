@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react'
+import { notifyConfigChanged } from './configChanged'
 import { C } from '../theme'
 import { pageStyle, Section, Toggle, unwrap } from './settingsAtoms'
 import { AGENT_INSTALL_URL, AGENT_NAMES } from './SettingsTab'
@@ -130,6 +131,7 @@ export const AgentsTab: React.FC<Props> = ({ isGatewayRunning }) => {
     setAgents(prev => ({ ...prev, [name]: slot }))
     try {
       unwrap(await window.codey.agents.set({ [name]: slot }))
+      notifyConfigChanged()
     } catch (e: any) { setError(e?.message ?? String(e)) }
   }, [agents])
 

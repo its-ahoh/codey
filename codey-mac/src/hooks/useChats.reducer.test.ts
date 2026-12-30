@@ -495,3 +495,97 @@ describe('queued turns keep one transcript row per message across refreshes', ()
     })
   }
 })
+
+describe('a thread and the main chat running side by side', () => {
+  const user = (id: string, taskId?: string) => ({ id, role: 'user' as const, content: id, timestamp: 1, isComplete: true, ...(taskId ? { taskId } : {}) })
+  const threaded = (): State => ({
+    ...emptyState(),
+    chats: { c1: makeChat({ tasks: [{ id: 't1', title: 'Why?', anchorMessageId: 'u1', createdAt: 1, updatedAt: 1 }], checklist: [{ id: 'k', text: 'main plan', status: 'pending' }] as any }) },
+    order: ['c1'], selectedChatId: 'c1',
+  })
+  const bothRunning = (): State => {
+    let s = reducer(threaded(), { type: 'startSend', chatId: 'c1', userMessage: user('m-u'), assistantMessageId: 'm-a' })
+    s = reducer(s, { type: 'startSend', chatId: 'c1', threadId: 't1', userMessage: user('t-u', 't1'), assistantMessageId: 't-a' })
+    return s
+  }
+
+  it('tracks one turn per conversation and routes tokens to the right reply', () => {
+    let s = reducer(threaded(), { type: 'startSend', chatId: 'c1', threadId: 't1', userMessage: user('t-u', 't1'), assistantMessageId: 't-a' })
+    // A thread's prompt leaves the main chat's task list alone.
+    expect(s.chats.c1.checklist).toHaveLength(1)
+    s = reducer(s, { type: 'startSend', chatId: 'c1', userMessage: user('m-u'), assistantMessageId: 'm-a' })
+    expect(Object.keys(s.inFlight).sort()).toEqual(['c1', 'c1#t1'])
+    s = reducer(s, { type: 'streamToken', chatId: 'c1', threadId: 't1', token: 'thread says' })
+    s = reducer(s, { type: 'streamToken', chatId: 'c1', token: 'main says' })
+    const content = (id: string) => s.chats.c1.messages.find(m => m.id === id)!.content
+    expect(content('t-a')).toBe('thread says')
+    expect(content('m-a')).toBe('main says')
+    expect(s.chats.c1.messages.find(m => m.id === 't-a')!.taskId).toBe('t1')
+  })
+
+  it('finishing or stopping one leaves the other running', () => {
+    let s = reducer(bothRunning(), { type: 'completeSend', chatId: 'c1', threadId: 't1', assistantMessageId: 't-a', content: 'done' })
+    expect(Object.keys(s.inFlight)).toEqual(['c1'])
+    s = reducer(bothRunning(), { type: 'stoppedSend', chatId: 'c1', threadId: 't1', text: 'thread prompt' })
+    expect(Object.keys(s.inFlight)).toEqual(['c1'])
+    // The stopped prompt goes back to the thread's composer, not the main one.
+    expect(s.pendingRestores).toEqual({ 'c1#t1': 'thread prompt' })
+    expect(s.chats.c1.messages.map(m => m.id)).toEqual(['u1', 'm-u', 'm-a'])
+    s = reducer(bothRunning(), { type: 'errorSend', chatId: 'c1', assistantMessageId: 'm-a', error: 'boom' })
+    expect(Object.keys(s.inFlight)).toEqual(['c1#t1'])
+  })
+
+  it('queues, pauses and drains each conversation on its own', () => {
+    let s = bothRunning()
+    s = reducer(s, { type: 'enqueueMessage', chatId: 'c1', threadId: 't1', message: { id: 'q-t', text: 'thread next' } })
+    s = reducer(s, { type: 'enqueueMessage', chatId: 'c1', message: { id: 'q-m', text: 'main next' } })
+    expect(readyDeliveries(s.queuedMessages, s.inFlight, new Set(), s.pausedQueues)).toEqual([])
+    // The thread finishes first: only its queue moves.
+    s = reducer(s, { type: 'completeSend', chatId: 'c1', threadId: 't1', assistantMessageId: 't-a', content: 'done' })
+    expect(readyDeliveries(s.queuedMessages, s.inFlight, new Set(), s.pausedQueues).map(d => d.chatId)).toEqual(['c1#t1'])
+    // Stopping the main chat pauses the main queue and nothing else.
+    s = reducer(s, { type: 'stoppedSend', chatId: 'c1', text: 'main prompt' })
+    expect(s.pausedQueues).toEqual({ c1: true })
+    expect(readyDeliveries(s.queuedMessages, s.inFlight, new Set(), s.pausedQueues).map(d => d.chatId)).toEqual(['c1#t1'])
+    s = reducer(s, { type: 'dequeueMessage', chatId: 'c1', threadId: 't1' })
+    expect(s.queuedMessages).toEqual({ c1: [{ id: 'q-m', text: 'main next' }] })
+  })
+
+  it('keeps a permission request with the conversation that raised it', () => {
+    let s = reducer(bothRunning(), { type: 'permissionRequest', chatId: 'c1', threadId: 't1', toolNames: ['Bash'] })
+    expect(s.pendingPermissions).toEqual({ 'c1#t1': ['Bash'] })
+    s = reducer(s, { type: 'dismissPermission', chatId: 'c1' })
+    expect(s.pendingPermissions).toEqual({ 'c1#t1': ['Bash'] })
+    s = reducer(s, { type: 'dismissPermission', chatId: 'c1', threadId: 't1' })
+    expect(s.pendingPermissions).toEqual({})
+  })
+
+  it('keeps local replies when the chat is refreshed while only a thread runs', () => {
+    let s = reducer(threaded(), { type: 'startSend', chatId: 'c1', threadId: 't1', userMessage: user('t-u', 't1'), assistantMessageId: 't-a' })
+    s = reducer(s, { type: 'upsert', chat: makeChat({ tasks: s.chats.c1.tasks }) })
+    expect(s.chats.c1.messages.map(m => m.id)).toEqual(['u1', 't-u', 't-a'])
+  })
+
+  it('adopts a thread turn it did not start under the thread, with the thread\'s own prompt', () => {
+    const chat = makeChat({
+      tasks: [{ id: 't1', title: 'Why?', anchorMessageId: 'u1', createdAt: 1, updatedAt: 1 }],
+      messages: [user('u1'), user('t-u', 't1'), user('m-u')],
+    })
+    const s = reducer(emptyState(), { type: 'adoptInFlight', chat, assistantMessageId: 'x', threadId: 't1' })
+    expect(s.inFlight).toMatchObject({ 'c1#t1': { userMessageId: 't-u' } })
+    expect(s.chats.c1.messages.at(-1)).toMatchObject({ id: 'x', taskId: 't1' })
+    // And a main turn picks the main chat's last prompt, not the thread's.
+    const main = reducer(emptyState(), { type: 'adoptInFlight', chat: { ...chat, messages: [user('u1'), user('m-u'), user('t-u', 't1')] }, assistantMessageId: 'y' })
+    expect(main.inFlight).toMatchObject({ c1: { userMessageId: 'm-u' } })
+  })
+
+  it('drops everything waiting for a thread when the thread is deleted, and a whole chat\'s when the chat is', () => {
+    let s = reducer(threaded(), { type: 'enqueueMessage', chatId: 'c1', threadId: 't1', message: { id: 'q-t', text: 'thread next' } })
+    s = reducer(s, { type: 'enqueueMessage', chatId: 'c1', message: { id: 'q-m', text: 'main next' } })
+    const afterThread = reducer(s, { type: 'threadRemoved', chat: makeChat(), threadId: 't1' })
+    expect(Object.keys(afterThread.queuedMessages)).toEqual(['c1'])
+    expect(afterThread.chats.c1.tasks).toBeUndefined()
+    const afterChat = reducer(s, { type: 'remove', chatId: 'c1' })
+    expect(afterChat.queuedMessages).toEqual({})
+  })
+})

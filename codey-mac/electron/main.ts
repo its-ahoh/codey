@@ -5640,10 +5640,10 @@ app.whenReady().then(async () => {
       return inProcessGateway.redoTurn(id, messageId)
     })
   )
-  ipcMain.handle('chats:stop', async (_e, chatId: string) =>
+  ipcMain.handle('chats:stop', async (_e, chatId: string, threadId?: string) =>
     wrap(async () => {
       if (!inProcessGateway) throw new Error('Gateway not initialized')
-      return inProcessGateway.stopChat(chatId)
+      return inProcessGateway.stopChat(chatId, threadId)
     })
   )
 
@@ -5741,6 +5741,20 @@ app.whenReady().then(async () => {
     wrap(async () => {
       if (!inProcessGateway) throw new Error('Gateway not initialized')
       return inProcessGateway.createChatThread(chatId, anchorMessageId, title)
+    })
+  )
+
+  ipcMain.handle('chats:rename-thread', async (_e, chatId: string, threadId: string, title: string) =>
+    wrap(async () => {
+      if (!inProcessGateway) throw new Error('Gateway not initialized')
+      return inProcessGateway.renameChatThread(chatId, threadId, title)
+    })
+  )
+
+  ipcMain.handle('chats:delete-thread', async (_e, chatId: string, threadId: string) =>
+    wrap(async () => {
+      if (!inProcessGateway) throw new Error('Gateway not initialized')
+      return inProcessGateway.deleteChatThread(chatId, threadId)
     })
   )
 
