@@ -849,6 +849,24 @@ describe('a thread stays apart from the main chat', () => {
     expect(seen.messages.map(m => m.content)).not.toContain('THREAD SECRET');
   });
 
+  it('sends nothing live after a stopped turn, however late a killed command reports', async () => {
+    const { gateway, chat, run } = await threaded();
+    let late!: () => void;
+    run.mockImplementationOnce(async (_agent: string, request: AgentRequest) => {
+      request.onStatus?.(JSON.stringify({ type: 'tool_start', tool: 'Bash', message: 'sleep', input: { command: 'sleep 60' } }) as any);
+      late = () => request.onStatus?.(JSON.stringify({ type: 'tool_end', tool: 'Bash', message: 'failed' }) as any);
+      gateway.stopChat(chat.id);
+      return { success: false, output: '', sessionId: 's' };
+    });
+    const events: string[] = [];
+    await gateway.sendToChat(chat.id, 'long job', event => events.push(event.type));
+    expect(events).toContain('tool_start');
+    expect(events.at(-1)).toBe('stopped');
+    late();
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(events.at(-1)).toBe('stopped');
+  });
+
   it('stops only the roundtable of the conversation Stop was pressed in', () => {
     const { gateway } = setup();
     const mainRun = { stop: vi.fn() }; const sideRun = { stop: vi.fn() };

@@ -6823,7 +6823,14 @@ Example: /model gpt-4.1 write a Python script`;
     // Panel still shows advisor routing reasons after a chat reload (info
     // events come from team-mode orchestration via direct sink calls and
     // never go through onStatus, so they would otherwise vanish on persist).
+    let turnEnded = false;
     const sink: ChatStreamSink = (ev) => {
+      // A command killed by Stop reports its end after the turn has already
+      // said it stopped. Passed on, it reads as a new turn starting, and the
+      // app shows a run that never finishes.
+      const ends = ev.type === 'done' || ev.type === 'stopped' || ev.type === 'error';
+      if (turnEnded && !ends && ev.type !== 'workspace_ready' && !(ev.type === 'info' && ev.skillNotice)) return;
+      if (ends) turnEnded = true;
       if (ev.type === 'done') ev = { ...ev, taskId: taskId ?? null, tasks: chat.tasks };
       // Say which thread an event belongs to, so the app can keep a thread's
       // run apart from a main-conversation run going on at the same time.
