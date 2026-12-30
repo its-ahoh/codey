@@ -6,7 +6,7 @@ import { inheritWorktreeMemory } from './worktree-memory';
 import { CoMemoClient, type AgentRunLeaseProvider } from '@codey/core';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { chatTaskForMessage } from './automatic-chat-task';
-import { chatTaskContext, chatSessionScope, revertCodexTurns, forkOpenCodeSession, forkPiSession, type ChatTaskRoute, type ChatTurnMessageIds } from '@codey/core';
+import { chatTaskContext, chatSessionScope, chatUsesSessionScope, isThreadTask, mainConversation, threadExecution, revertCodexTurns, forkOpenCodeSession, forkPiSession, type ChatTaskRoute, type ChatTurnMessageIds } from '@codey/core';
 import { publishTeamFinal, composeTeamFinal, planTeamFooter, isSoloRun, parseTeamResultLines, teamStepRecords, TeamStepRecord } from './team-finalizer';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -1088,6 +1088,11 @@ export class Codey {
     return this.chatManager.createTask(chatId, title);
   }
 
+  /** Start a thread branched from `anchorMessageId`. See `ChatManager.createThread`. */
+  public async createChatThread(chatId: string, anchorMessageId: string, title: string): Promise<{ chat: Chat; threadId: string }> {
+    return this.chatManager.createThread(chatId, anchorMessageId, title);
+  }
+
   public async listChats(workspaceName?: string): Promise<Chat[]> {
     return this.chatManager.list(workspaceName);
   }
@@ -1316,7 +1321,7 @@ export class Codey {
       const effectiveModel = updated.model
         ?? this.getDefaultModelConfig(effectiveAgent)?.model
         ?? this.getEffectiveModel(effectiveAgent);
-      const summary = summarizePriorHistory(updated, {
+      const summary = summarizePriorHistory(mainConversation(updated), {
         defaultAgent: effectiveAgent,
         defaultModel: effectiveModel,
       });
@@ -3184,7 +3189,7 @@ export class Codey {
     let context: string;
     if (chat) {
       const agent = (chat.agent ?? this.getDefaultAgent()) as CodingAgent;
-      context = summarizePriorHistory(chat, {
+      context = summarizePriorHistory(mainConversation(chat), {
         defaultAgent: agent,
         defaultModel: this.getDefaultModelConfig(agent)?.model ?? this.getEffectiveModel(agent),
       });
@@ -6892,11 +6897,16 @@ Example: /model gpt-4.1 write a Python script`;
     // Per-chat override takes precedence over the gateway default.
     const selectedBot = chat.selection.type === 'bot'
       ? this.workspaceManager.getBotManager().getBot(chat.selection.name) : undefined;
-    let agent = (chat.agent ?? this.getDefaultAgent()) as CodingAgent;
+    // A thread runs on the Threads setting where it names something, and on
+    // the main chat's agent + model for the rest.
+    const runsInThread = isThreadTask(chat.tasks?.find(t => t.id === taskId));
+    const mainExecution = { agent: (chat.agent ?? this.getDefaultAgent()) as CodingAgent, model: chat.model };
+    const execution = runsInThread ? threadExecution(mainExecution, this.config.threads) : mainExecution;
+    let agent = execution.agent;
     const chatEffort = resolveEffort({ chat: chat.effort });
     let model: ModelConfig | undefined;
     try {
-      const modelId = chat.model;
+      const modelId = execution.model;
       model = modelId
         ? this.getModelConfig(agent, modelId)
         : this.getDefaultModelConfig(agent);
@@ -6936,12 +6946,18 @@ Example: /model gpt-4.1 write a Python script`;
     }
     const contextChat = chatTaskContext(chat, taskId);
     const task = chat.tasks?.find(t => t.id === taskId);
-    const scopeKey = chat.tasks?.length || chat.botChat ? chatSessionScope(chat, taskId, workingDir, selectedBot) : undefined;
+    const inThread = isThreadTask(task);
+    const scopeKey = chatUsesSessionScope(chat, taskId) ? chatSessionScope(chat, taskId, workingDir, selectedBot) : undefined;
     const historyOptions = this.historyDelivery(chatId, taskId);
     const selPrefix = (selectedBot
       ? this.workspaceManager.getBotManager().buildBotPrompt(selectedBot.name, '') + '\n\n'
       : assistantPrefixForSelection(chat))
-      + (task ? `[Current task: ${task.title}]\n` : '');
+      + (!task ? ''
+        : isThreadTask(task)
+          // The history above the branch point is the main conversation; say
+          // so, or the agent reads the thread as that conversation carrying on.
+          ? `[Side thread: ${task.title}]\n[This is a side thread the user branched off the main conversation. Its replies stay in the thread and the main conversation does not see them.]\n`
+          : `[Current task: ${task.title}]\n`);
     const canResume = !isTeamTurn;
     const warmAnchor = canResume
       ? this.chatManager.getSessionAnchor(chatId, agent, scopeKey)
@@ -7645,10 +7661,13 @@ Example: /model gpt-4.1 write a Python script`;
       // Only echo the user's prompt to other routes when it came from a channel,
       // so other attached channels see the conversation in context. Mac-origin
       // user input is intentionally not mirrored — only the assistant reply is.
-      if (origin) {
+      // A thread lives in the Mac app only: a linked channel is the main
+      // conversation, and a reply from a thread it cannot see would land
+      // there with nothing around it.
+      if (origin && !inThread) {
         await this.fanOutToOtherRoutes(chatId, originChannel, originUserId, `💬 ${userText}`);
       }
-      if (!turnError) await this.fanOutToOtherRoutes(chatId, originChannel, originUserId, output, outputImages);
+      if (!turnError && !inThread) await this.fanOutToOtherRoutes(chatId, originChannel, originUserId, output, outputImages);
 
       return { response: output, chatId, tokens, durationSec, ...(turnError ? { error: turnError } : {}) };
     } catch (err) {

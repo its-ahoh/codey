@@ -467,6 +467,17 @@ export interface AideSettings {
   model?: string;
 }
 
+// Thread configuration — which agent + model run a chat's side threads.
+// A thread is a quick side question, so a smaller model is a reasonable pick.
+// Unset means a thread runs on whatever its main chat runs on.
+export interface ThreadSettings {
+  /** Coding agent for threads. Defaults to the main chat's agent. */
+  agent?: CodingAgent;
+  /** Model name (must exist in the global model catalog). Defaults to the
+   *  main chat's model, or to `agent`'s own default when `agent` differs. */
+  model?: string;
+}
+
 // Context configuration
 export interface ContextSettings {
   /** Conversation lifetime in minutes. History is no longer bounded by turn
@@ -505,6 +516,8 @@ export interface GatewayConfig {
   advisor?: AdvisorSettings;
   /** Aide (lightweight housekeeping LLM) settings. */
   aide?: AideSettings;
+  /** Side-thread agent + model. Unset means "same as the main chat". */
+  threads?: ThreadSettings;
 }
 
 export * from './chat';

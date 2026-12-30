@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
-import { chatTaskContext, Chat, ChatCompaction, ChatMessage, ChatSelection, ChatRoute, ChannelKind, ChecklistItem, TaskBrief, ThinkingEffort } from '@codey/core';
+import { chatTaskContext, isThreadTask, Chat, ChatCompaction, ChatMessage, ChatSelection, ChatRoute, ChannelKind, ChecklistItem, TaskBrief, ThinkingEffort } from '@codey/core';
 import { Logger } from './logger';
 
 const log = Logger.getInstance();
@@ -315,6 +315,44 @@ export class ChatManager {
     chat.updatedAt = now;
     this.persist(chat);
     return chat;
+  }
+
+  /**
+   * Start a thread: a side conversation branched from one message. It is a
+   * task with an anchor, so it gets a task's own transcript, CLI session and
+   * compaction, and `chatTaskContext` adds the chat up to the anchor.
+   */
+  createThread(chatId: string, anchorMessageId: string, title: string): { chat: Chat; threadId: string } {
+    const chat = this.requireChat(chatId);
+    if (chat.selection.type === 'team' || chat.botChat?.kind === 'group' || chat.pendingTeam || chat.kind === 'automation') {
+      throw new Error('Threads are currently supported in direct chats only.');
+    }
+    const anchor = chat.messages.find(m => m.id === anchorMessageId);
+    if (!anchor) throw new Error('The message this thread starts from no longer exists.');
+    if (isThreadTask(chat.tasks?.find(t => t.id === anchor.taskId))) {
+      throw new Error('A thread cannot be started from inside another thread.');
+    }
+    // What the thread starts with is exactly its parent's view up to the
+    // anchor, so a parent summary that ends at or before the anchor is the
+    // thread's summary too. Without it a thread off a long chat would
+    // re-summarize that whole history on its first message.
+    const parent = chatTaskContext(chat, anchor.taskId);
+    const inherited = parent.compaction && parent.compaction.summarizedUpTo <= parent.messages.indexOf(anchor) + 1
+      ? { ...parent.compaction }
+      : undefined;
+    const now = Date.now();
+    const threadId = randomUUID();
+    (chat.tasks ??= []).push({
+      id: threadId,
+      title: title.trim().slice(0, 120) || 'Thread',
+      anchorMessageId,
+      createdAt: now,
+      updatedAt: now,
+      ...(inherited ? { compaction: inherited } : {}),
+    });
+    chat.updatedAt = now;
+    this.persist(chat);
+    return { chat, threadId };
   }
 
   updateBotGroup(chatId: string, members: string[], active = false): Chat {

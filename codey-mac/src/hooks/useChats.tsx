@@ -747,6 +747,8 @@ interface ChatsContextValue {
    *  overrides are used instead. */
   sendMessage: (chatId: string, text: string, attachments?: FileAttachment[], identity?: { agent?: ChatMessage['agent']; model?: string }, taskRoute?: ChatTaskRoute) => Promise<void>
   createTask: (chatId: string, title: string) => Promise<string>
+  /** Starts a thread branched from a message; resolves to the thread's id. */
+  createThread: (chatId: string, anchorMessageId: string, title: string) => Promise<string>
   stopChat: (chatId: string) => Promise<void>
   /** Drop a prompt that is still waiting behind the running turn. */
   removeQueuedMessage: (chatId: string, id: string) => void
@@ -1124,6 +1126,15 @@ export const ChatsProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const chat = await apiService.chats.createTask(chatId, title)
       dispatch({ type: 'tasksUpdated', chatId, tasks: chat.tasks })
       return chat.tasks![chat.tasks!.length - 1].id
+    },
+    async createThread(chatId, anchorMessageId, title) {
+      const { chat, threadId } = await apiService.chats.createThread(chatId, anchorMessageId, title)
+      // The first message is sent right after this returns, and sendMessage
+      // checks the thread against stateRef, which only catches up on the next
+      // render. Fold the new thread in now, or that send is refused.
+      stateRef.current = reducer(stateRef.current, { type: 'tasksUpdated', chatId, tasks: chat.tasks })
+      dispatch({ type: 'tasksUpdated', chatId, tasks: chat.tasks })
+      return threadId
     },
     async openBot(name, select = true) {
       const chat = await apiService.chats.openBot(name)

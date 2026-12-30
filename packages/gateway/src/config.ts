@@ -72,6 +72,11 @@ export interface GatewayConfigJson {
     agent?: CodingAgent;
     model?: string;
   };
+  /** Agent + model for a chat's side threads. Unset means "same as the main chat". */
+  threads?: {
+    agent?: CodingAgent;
+    model?: string;
+  };
   /** Self-crystallizing skills configuration. All fields optional — defaults are sensible. */
   skills?: {
     enabled?: boolean;
@@ -440,6 +445,7 @@ export class ConfigManager extends EventEmitter {
     if (partial.fallback !== undefined) this.config.fallback = partial.fallback;
     if (partial.advisor !== undefined) this.config.advisor = partial.advisor;
     if (partial.aide !== undefined) this.config.aide = partial.aide;
+    if (partial.threads !== undefined) this.config.threads = partial.threads;
     if (partial.teams !== undefined) this.config.teams = partial.teams;
     if (partial.memory !== undefined) {
       this.config.memory = { ...this.config.memory, ...partial.memory };
@@ -539,6 +545,7 @@ export class ConfigManager extends EventEmitter {
     for (const entry of this.config.fallback.order) {
       if (entry.model === oldId) entry.model = newId;
     }
+    if (this.config.threads?.model === oldId) this.config.threads.model = newId;
     this.save();
     return true;
   }
@@ -549,6 +556,8 @@ export class ConfigManager extends EventEmitter {
     for (const entry of this.config.fallback.order) {
       if (entry.model === modelId) entry.model = undefined;
     }
+    // A thread pinned to a model that is gone would fail on every send.
+    if (this.config.threads?.model === modelId) this.config.threads.model = undefined;
     if (this.config.models.length !== before) {
       this.save();
       return true;
@@ -884,6 +893,12 @@ function normalize(raw: Partial<GatewayConfigJson> & { dispatcher?: { agent?: Co
     out.aide = {
       agent: raw.aide.agent,
       model: raw.aide.model,
+    };
+  }
+  if (raw.threads && typeof raw.threads === 'object') {
+    out.threads = {
+      agent: raw.threads.agent,
+      model: raw.threads.model,
     };
   }
   if (raw.skills && typeof raw.skills === 'object') {

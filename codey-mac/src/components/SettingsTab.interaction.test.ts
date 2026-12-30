@@ -26,6 +26,7 @@ beforeEach(() => {
     fallback: { get: async () => ok({ enabled: true, order: [] }), set: vi.fn() },
     dispatcher: { get: async () => ok({}), set: vi.fn() },
     aide: { get: async () => ok({}), set: vi.fn() },
+    threadSettings: { get: async () => ok({}), set: vi.fn() },
     apiKeys: { list: async () => ok(keys), save: saveKey, rename: vi.fn(), delete: vi.fn() },
   }
   host = document.createElement('div')

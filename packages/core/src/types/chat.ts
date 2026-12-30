@@ -97,6 +97,10 @@ export interface TeamRunSummary {
 export interface ConversationTask {
   id: string;
   title: string;
+  /** Set on a thread: a side conversation branched from this message. A
+   *  thread reads the chat up to and including it, then only its own
+   *  messages; the chat it left never sees the thread. */
+  anchorMessageId?: string;
   createdAt: number;
   updatedAt: number;
   compaction?: ChatCompaction;

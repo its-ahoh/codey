@@ -73,6 +73,11 @@ import { splitWhiteboardMarkers } from './teamWhiteboardFormat'
 import { useVoiceTurn } from '../hooks/useVoiceTurn'
 import { VoiceMeter } from './VoiceMeter'
 import { ChatMessageNavigator, navigationItemsFor } from './ChatMessageNavigator'
+import { EffortLevelLabel, EffortSlider } from './EffortSlider'
+import { BranchBusyNote, ThreadChips } from './ChatThreads'
+import { ThreadPanel } from './ThreadPanel'
+import { branchMessages, branchOfMessage, canStartThread, queuedForBranch, resolveThreadView, threadInfos, threadViewForMessage, type ThreadInfo, type ThreadView } from './threadModel'
+import { threadExecution } from '../../../packages/core/src/chat-tasks'
 
 const EDITOR_LOGOS: Partial<Record<string, string>> = {
   vscode: vscodeLogo,
@@ -452,19 +457,64 @@ export const ChatTab: React.FC<Props> = (props) => {
   // ChatTabView would put an early return above ~20 hooks and break the rules
   // of hooks the moment a chat is removed while mounted.
   if (!chat) return null
-  return <ChatTabView {...props} chat={chat} />
+  return <ChatTabBranch {...props} chat={chat} />
 }
 
-const ChatTabView: React.FC<Props & { chat: Chat }> = ({
+/**
+ * The chat column is the main conversation; a thread opens beside it, in the
+ * right panel. The view below is handed a chat whose `messages` are the main
+ * conversation only, so everything it derives from the transcript (latest
+ * message, undo, input history, the turn overview) leaves the threads out
+ * without knowing about them.
+ */
+const ChatTabBranch: React.FC<Props & { chat: Chat }> = ({ chat: fullChat, ...props }) => {
+  const [requestedView, setThreadView] = useState<ThreadView | null>(null)
+  const threadView = resolveThreadView(fullChat, requestedView)
+  const chat = useMemo(() => {
+    const messages = branchMessages(fullChat, null)
+    return messages === fullChat.messages ? fullChat : { ...fullChat, messages }
+  }, [fullChat])
+  return <ChatTabView {...props} chat={chat} fullChat={fullChat} threadView={threadView} setThreadView={setThreadView} />
+}
+
+interface BranchProps {
+  /** `chat` narrowed to the main conversation. */
+  chat: Chat
+  /** The whole chat: every branch's messages. */
+  fullChat: Chat
+  /** The thread open in the right panel, if any. */
+  threadView: ThreadView | null
+  setThreadView: (view: ThreadView | null) => void
+}
+
+const ChatTabView: React.FC<Props & BranchProps> = ({
   chatId, isGatewayRunning, coreFailed,
   rightPanelMode, onRightPanelModeChange, rightPanelWidth, onRightPanelResize,
   browserLoginWait, onConfirmBrowserLogin, onDismissBrowserLogin, headerInset,
-  chat,
+  chat, fullChat, threadView, setThreadView,
 }) => {
   const outerRef = useRef<HTMLDivElement>(null)
   const { state, createChat, renameChat, sendMessage, removeQueuedMessage, resumeQueue, stopChat, clearRestore, setSelection, setAgentModel, setEffort, setExecutionMode, bindWorktree, createWorktree, setPullRequest, setContextPanelOpen, setSoloAdvisor, linkChannel, unlinkChannel, resolvePermission, generateTaskBrief, undoTurn, redoTurn } = useChats()
-  const flight = state.inFlight[chatId]
-  const queuedMessages = state.queuedMessages[chatId] ?? []
+  // A chat runs one turn at a time across all its branches. `flight` is that
+  // turn only when it belongs to the main conversation: while a thread works
+  // this column is at rest, and its Stop / Esc must not reach the thread.
+  const chatFlight = state.inFlight[chatId]
+  const flightBranch = chatFlight
+    ? branchOfMessage(fullChat, chatFlight.assistantMessageId) ?? branchOfMessage(fullChat, chatFlight.userMessageId)
+    : undefined
+  const flight = chatFlight && flightBranch === null ? chatFlight : undefined
+  const threadFlight = chatFlight && flightBranch ? chatFlight : undefined
+  const threads = useMemo(() => threadInfos(fullChat), [fullChat])
+  const threadsByAnchor = useMemo(() => {
+    const map = new Map<string, ThreadInfo[]>()
+    for (const thread of threads) map.set(thread.anchorMessageId, [...(map.get(thread.anchorMessageId) ?? []), thread])
+    return map
+  }, [threads])
+  // The chat's queue is shared with its threads; this composer shows its own part.
+  const queuedMessages = useMemo(
+    () => queuedForBranch(state.queuedMessages[chatId] ?? [], fullChat, null),
+    [state.queuedMessages, chatId, fullChat],
+  )
   // A stop holds the queue instead of emptying it, so these prompts stay put
   // until you resume them, send something new, or drop them one by one.
   const queuePaused = !!state.pausedQueues[chatId]
@@ -527,6 +577,8 @@ const ChatTabView: React.FC<Props & { chat: Chat }> = ({
   // (which carries no effort), so it needs its own lookup.
   const [agentDefaultEfforts, setAgentDefaultEfforts] = useState<Record<string, string | undefined>>({})
   const [advisorConfig, setAdvisorConfig] = useState<{ agent?: string; model?: string }>({})
+  // Settings → Threads: what a side thread runs on. Empty means the main chat's.
+  const [threadConfig, setThreadConfig] = useState<{ agent?: string; model?: string }>({})
   const [pendingAttachments, setPendingAttachments] = useState<FileAttachment[]>(() => getDraft(chatId).attachments)
   const [isDragging, setIsDragging] = useState(false)
   // The attachment the user clicked, shown in a full preview overlay.
@@ -898,6 +950,10 @@ const ChatTabView: React.FC<Props & { chat: Chat }> = ({
           setAgentDefaultModels(defaults)
         }
         // Effort isn't part of fallback.order — read it off the agents config.
+        try {
+          const th = await window.codey.threadSettings.get()
+          if (th.ok) setThreadConfig(th.data)
+        } catch { /* threads then follow the main chat */ }
         // Fetched separately so a failure here still leaves models populated.
         try {
           const ag = await window.codey.agents.get()
@@ -1179,6 +1235,7 @@ const ChatTabView: React.FC<Props & { chat: Chat }> = ({
     setBottomTerminalOpen(true)
   }), [chatId, workingDir, terminalDockedRight])
   const overviewOpen = resolvedRightPanelMode === 'overview'
+  const threadPanelOpen = resolvedRightPanelMode === 'thread'
 
   // The Status sidecar floats over the chat's top-right when the panel is
   // closed (it's absolutely positioned, so it takes no layout space). The full
@@ -1245,6 +1302,12 @@ const ChatTabView: React.FC<Props & { chat: Chat }> = ({
   const turnIdentity = chat.selection.type === 'team'
     ? undefined
     : { agent: effectiveAgent as ChatMessage['agent'], model: effectiveModel ?? 'default' }
+  // What a thread of this chat runs on: the Threads setting, else this chat.
+  const threadRun = threadExecution({ agent: effectiveAgent, model: chat.model }, threadConfig)
+  const threadIdentity = {
+    agent: threadRun.agent as ChatMessage['agent'],
+    model: threadRun.model ?? agentDefaultModels[threadRun.agent] ?? 'default',
+  }
   const apiTypeForAgent = AGENT_API_TYPE[effectiveAgent]
   const modelsForAgent = models.filter(m => modelFitsApiType(m.apiType, apiTypeForAgent))
 
@@ -1781,7 +1844,8 @@ const ChatTabView: React.FC<Props & { chat: Chat }> = ({
   // Retry and edit-and-resend both re-run a past user message. They append a
   // new turn rather than rewriting history: the agent keeps the whole
   // conversation as context, and the transcript stays an honest record.
-  const canResend = isGatewayRunning && !coreFailed && !isSending && !orphaned
+  // Retry, edit and undo wait for a running thread too: a chat runs one turn at a time.
+  const canResend = isGatewayRunning && !coreFailed && !chatFlight && !orphaned
   const resendMessage = async (text: string, attachments?: FileAttachment[], taskId?: string) => {
     if (!canResend) return
     if (!text.trim() && !attachments?.length) return
@@ -1792,6 +1856,18 @@ const ChatTabView: React.FC<Props & { chat: Chat }> = ({
   const rerunUserMessage = (userMessageId: string) => {
     const original = chat.messages.find(m => m.id === userMessageId)
     if (original) void resendMessage(original.content, original.attachments, original.taskId)
+  }
+  // A thread opens in the right panel, beside the chat it branched from. With
+  // no view, the panel lists the chat's threads.
+  const openThread = (view: ThreadView | null) => {
+    setThreadView(view)
+    changeRightPanelMode('thread')
+  }
+  const showInChat = (messageId: string) => {
+    setFollowLatest(false)
+    messagesRef.current
+      ?.querySelector(`[data-chat-navigation-id="${CSS.escape(messageId)}"]`)
+      ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }
   const copyMessage = async (msg: ChatMessage) => {
     try {
@@ -1832,23 +1908,21 @@ const ChatTabView: React.FC<Props & { chat: Chat }> = ({
   // Three layers when the agent gave us its task list: what it is on, the tool
   // it is running right now, and how far through it is — a bare "Editing…"
   // withholds information we already have in hand.
-  const flightToolCalls = flight
-    ? chat.messages.find(m => m.id === flight.assistantMessageId)?.toolCalls
-    : undefined
-  const live = flight && flight.agentStatus !== 'idle'
-    ? statusLine({
-        checklist: chat.checklist,
-        entries: flightToolCalls,
-        format: formatHeadline,
-        fallback: ACTIVITY_LABEL[flight.agentStatus],
-      })
-    : null
-  const statusLabel = flight?.queuedPosition
-    ? `Queued (#${flight.queuedPosition})`
+  const statusLabelFor = (turn: typeof chatFlight | undefined): string => {
+    if (!turn) return ''
+    if (turn.queuedPosition) return `Queued (#${turn.queuedPosition})`
+    if (turn.agentStatus === 'idle') return ''
+    const live = statusLine({
+      checklist: chat.checklist,
+      entries: fullChat.messages.find(m => m.id === turn.assistantMessageId)?.toolCalls,
+      format: formatHeadline,
+      fallback: ACTIVITY_LABEL[turn.agentStatus],
+    })
     // The trailing ellipsis is the "still going" cue for a lone verb; with real
     // detail the shimmer already says that, and the dots just add noise.
-    : live ? (live.parts.length > 1 ? live.parts.join(' · ') : `${live.parts[0]}…`)
-    : ''
+    return live.parts.length > 1 ? live.parts.join(' · ') : `${live.parts[0]}…`
+  }
+  const statusLabel = statusLabelFor(flight)
 
   const openChatTerminal = () => {
     if (!workingDir) return
@@ -2107,6 +2181,12 @@ const ChatTabView: React.FC<Props & { chat: Chat }> = ({
           const isUser = msg.role === 'user'
           const isSelected = !isUser && msg.id === selectedTurnId && overviewOpen
           const isEditing = isUser && editingMsgId === msg.id
+          const anchoredThreads = threadsByAnchor.get(msg.id)
+          const offerThread = !isEditing && canStartThread(fullChat, msg)
+          // The thread on screen in the right panel branched from this reply.
+          const threadOpenHere = threadPanelOpen && !!threadView && (threadView.kind === 'draft'
+            ? threadView.anchorMessageId === msg.id
+            : !!anchoredThreads?.some(t => t.id === threadView.threadId))
           return (
             <div key={msg.id} data-chat-navigation-id={msg.id}
               onMouseEnter={() => setHoveredMsgId(msg.id)}
@@ -2114,9 +2194,13 @@ const ChatTabView: React.FC<Props & { chat: Chat }> = ({
               onDoubleClick={isUser ? undefined : () => {
                 setSelectedTurnIdState(msg.id)
                 setFollowLatest(false)
-                // Double-click only selects the turn; it never reveals the
-                // right panel. Use the panel toggle (⌘\) for that.
-                if (overviewOpen) setPanelTab('current')
+                // Double-clicking a reply opens the right panel on its thread:
+                // the one it already has, or a new one ready to type in. A
+                // reply that cannot branch (a team turn, one still streaming)
+                // only becomes the selected turn, as before.
+                const view = threadViewForMessage(fullChat, msg)
+                if (view) openThread(view)
+                else if (overviewOpen) setPanelTab('current')
               }}
               style={{
                 display: 'flex', flexDirection: 'column',
@@ -2148,6 +2232,9 @@ const ChatTabView: React.FC<Props & { chat: Chat }> = ({
                 // spend the accent, which is kept for the next action.
                 borderRadius: 8,
                 background: isSelected ? C.surface2 : 'transparent',
+                // The reply a thread is open on is marked on its left edge, so
+                // the panel beside the chat visibly belongs to it.
+                boxShadow: threadOpenHere ? `inset 2px 0 0 ${C.accent}` : undefined,
                 // fontSize/lineHeight stay compact: non-Markdown children
                 // inherit them. Roomy applies inside <Markdown layout="roomy">.
                 color: C.fg, fontSize: 14, lineHeight: 1.55,
@@ -2406,6 +2493,8 @@ const ChatTabView: React.FC<Props & { chat: Chat }> = ({
               {msg.role === 'assistant'
                 && isLatestChatMessage(msg, chat.messages)
                 && state.pendingPermissions[chatId]
+                // A request raised by a running thread is answered in the thread.
+                && !threadFlight
                 && (
                   <PermissionCard
                     toolNames={state.pendingPermissions[chatId]}
@@ -2430,6 +2519,7 @@ const ChatTabView: React.FC<Props & { chat: Chat }> = ({
                   // MESSAGE_ROW_INSET, so only the remainder is needed there.
                   paddingLeft: isUser ? 0 : TURN_TEXT_INSET - MESSAGE_ROW_INSET,
                   paddingRight: isUser ? USER_BUBBLE_PADDING_X : 0,
+                  ...(isUser ? null : { justifyContent: 'flex-start' as const, gap: 12 }),
                   // A user footer is revealed on hover. It stays in the layout
                   // at zero opacity so hovering never nudges the transcript.
                   ...(isUser ? {
@@ -2487,7 +2577,34 @@ const ChatTabView: React.FC<Props & { chat: Chat }> = ({
                   </div>
                 )}
                 <span>{fmtTime(msg.timestamp)}</span>
+                {offerThread && (
+                  <button
+                    style={{
+                      ...styles.threadStartBtn,
+                      // Always offered on the newest reply, where a side
+                      // question is most likely; on hover everywhere else. It
+                      // keeps its place either way so nothing shifts.
+                      opacity: hoveredMsgId === msg.id || msg === lastMsg ? 1 : 0,
+                      pointerEvents: (hoveredMsgId === msg.id || msg === lastMsg ? 'auto' : 'none') as React.CSSProperties['pointerEvents'],
+                    }}
+                    onClick={e => { e.stopPropagation(); openThread({ kind: 'draft', anchorMessageId: msg.id }) }}
+                    onDoubleClick={e => e.stopPropagation()}
+                    title="Ask about this reply in a side thread, in the right panel. The main chat stays as it is. Double-clicking the reply does the same."
+                  >
+                    <UIIcon name="thread" size={13} />
+                    <span>Reply in thread</span>
+                  </button>
+                )}
               </div>
+              )}
+              {anchoredThreads && (
+                <div style={{ paddingLeft: TURN_TEXT_INSET - MESSAGE_ROW_INSET, alignSelf: 'stretch' }}>
+                  <ThreadChips
+                    threads={anchoredThreads}
+                    runningBranch={flightBranch}
+                    onOpen={threadId => openThread({ kind: 'thread', threadId })}
+                  />
+                </div>
               )}
               {isUser && redoAnchors.has(msg.id) && (
                 <div style={styles.undoneChip}>
@@ -2507,6 +2624,14 @@ const ChatTabView: React.FC<Props & { chat: Chat }> = ({
           {statusLabel && (
             <div style={styles.typingRow}>
               <ShimmerStatus label={statusLabel} />
+            </div>
+          )}
+          {threadFlight && flightBranch && (
+            <div style={styles.typingRow}>
+            <BranchBusyNote
+              label={`The thread "${threads.find(t => t.id === flightBranch)?.title ?? ''}"`}
+              onView={() => openThread({ kind: 'thread', threadId: flightBranch })}
+            />
             </div>
           )}
         </div>
@@ -2742,7 +2867,7 @@ const ChatTabView: React.FC<Props & { chat: Chat }> = ({
                   el.style.height = Math.min(el.scrollHeight, 120) + 'px'
                   if (highlightRef.current) highlightRef.current.style.height = el.style.height
                 }}
-                placeholder={composerPlaceholder({ coreFailed: !!coreFailed, isGatewayRunning, isSending })}
+                placeholder={composerPlaceholder({ coreFailed: !!coreFailed, isGatewayRunning, isSending: !!chatFlight })}
                 disabled={!isGatewayRunning || !!coreFailed}
                 rows={1}
                 style={composerHeight != null
@@ -2801,7 +2926,7 @@ const ChatTabView: React.FC<Props & { chat: Chat }> = ({
                       </optgroup>
                     )}
                     {teamNames.length > 0 && (
-                      <optgroup label="Teams" disabled={!!chat.tasks?.length}>
+                      <optgroup label={chat.tasks?.length ? 'Teams (not available in a chat with threads)' : 'Teams'} disabled={!!chat.tasks?.length}>
                         {teamNames.map(n => <option key={n} value={`team:${n}`}>{n}</option>)}
                       </optgroup>
                     )}
@@ -2844,20 +2969,21 @@ const ChatTabView: React.FC<Props & { chat: Chat }> = ({
                         ))}
                       </select>
                     </label>
-                    <label style={styles.runSettingGroup}>
+                    <div style={styles.runSettingGroup}>
                       <span style={styles.runSettingLabel}>Effort</span>
-                      <select
-                        value={chat.effort ?? ''}
-                        onChange={e => void onEffortChange(e.target.value)}
-                        style={styles.runSettingSelect}
-                        title={`Effort: ${effectiveEffort}${chat.effort ? ' (override)' : ''}`}
-                      >
-                        <option value="">{inheritedEffort}</option>
-                        {['low', 'medium', 'high', 'xhigh', 'max']
-                          .filter(e => e !== inheritedEffort || e === chat.effort)
-                          .map(e => <option key={e} value={e}>{e}</option>)}
-                      </select>
-                    </label>
+                      {/* Landing on the default stop (the tall tick) clears the
+                          chat's own setting, so it follows Settings again. */}
+                      <EffortSlider
+                        value={effectiveEffort}
+                        defaultLevel={inheritedEffort}
+                        onChange={level => void onEffortChange(level === inheritedEffort ? '' : level)}
+                        style={{ flex: 1, minWidth: 0 }}
+                      />
+                      <EffortLevelLabel
+                        level={effectiveEffort}
+                        style={{ width: 46, textAlign: 'right', flexShrink: 0 }}
+                      />
+                    </div>
                     <button
                       onClick={() => void setSoloAdvisor(chat.id, !(chat.soloAdvisor ?? false))}
                       style={{ ...styles.advisorSetting, ...(chat.soloAdvisor ? styles.advisorSettingActive : undefined) }}
@@ -3122,11 +3248,34 @@ const ChatTabView: React.FC<Props & { chat: Chat }> = ({
               }}
             />
           )
+          const thread = (
+            <ThreadPanel
+              chat={fullChat}
+              view={threadView}
+              onViewChange={setThreadView}
+              runningBranch={flightBranch}
+              statusLabel={statusLabelFor(threadFlight)}
+              identity={threadIdentity}
+              isGatewayRunning={isGatewayRunning}
+              coreFailed={!!coreFailed}
+              renderLiveActivity={message => <LiveActivity toolCalls={message.toolCalls} />}
+              permissionCard={threadFlight && state.pendingPermissions[chatId] ? (
+                <PermissionCard
+                  toolNames={state.pendingPermissions[chatId]}
+                  onAllow={() => resolvePermission(chatId, true)}
+                  onDeny={() => resolvePermission(chatId, false)}
+                />
+              ) : undefined}
+              onShowInChat={showInChat}
+            />
+          )
           return (
             <WorkspaceDock
               tool={resolvedRightPanelMode}
               width={effectiveWidth}
               overview={overview}
+              thread={thread}
+              threadCount={threads.length}
               chatId={chat.id}
               workingDir={workingDir}
               loginWait={browserLoginWait}
@@ -3292,6 +3441,12 @@ const styles: Record<string, React.CSSProperties> = {
   undoneRedoBtn: {
     border: 'none', background: 'transparent', padding: 0, color: C.accent,
     fontSize: 12, fontWeight: 600,
+  },
+  // Sits beside an assistant reply's timestamp and reads at the same weight.
+  threadStartBtn: {
+    display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 6px', margin: '-2px 0',
+    border: 'none', borderRadius: 6, background: 'transparent', color: C.fg3,
+    fontSize: 11, cursor: 'pointer', transition: 'opacity 0.12s ease',
   },
   msgActionBtn: {
     display: 'grid', placeItems: 'center', width: 20, height: 20, padding: 0,

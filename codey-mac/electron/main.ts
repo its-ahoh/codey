@@ -1089,6 +1089,7 @@ function buildRuntimeConfig(json: any): any {
     // Back-compat: old `dispatcher` block becomes `advisor`.
     advisor: json?.advisor ?? json?.dispatcher,
     aide: json?.aide,
+    threads: json?.threads,
   }
 }
 
@@ -4785,6 +4786,25 @@ app.whenReady().then(async () => {
     })
   )
 
+  // ── Threads IPC ───────────────────────────────────────────────────
+  // The agent + model a chat's side threads run on. Empty values mean "same
+  // as the main chat".
+  ipcMain.handle('threads:get', async () =>
+    wrap(async () => {
+      const cfg = coreConfigManager?.get()
+      return { agent: cfg?.threads?.agent, model: cfg?.threads?.model }
+    })
+  )
+
+  ipcMain.handle('threads:set', async (_e, updates: { agent?: string; model?: string } | null | undefined) =>
+    wrap(async () => {
+      if (!coreConfigManager) throw new Error('Config manager not initialized')
+      const agent = updates?.agent || undefined
+      const model = updates?.model || undefined
+      coreConfigManager.update({ threads: { agent: agent as any, model } })
+    })
+  )
+
   // ── Fallback IPC ──────────────────────────────────────────────────
   ipcMain.handle('fallback:get', async () =>
     wrap(async () => coreConfigManager?.getFallback() ?? { enabled: true, order: [] })
@@ -5714,6 +5734,13 @@ app.whenReady().then(async () => {
     wrap(async () => {
       if (!inProcessGateway) throw new Error('Gateway not initialized')
       return inProcessGateway.createChatTask(chatId, title)
+    })
+  )
+
+  ipcMain.handle('chats:create-thread', async (_e, chatId: string, anchorMessageId: string, title: string) =>
+    wrap(async () => {
+      if (!inProcessGateway) throw new Error('Gateway not initialized')
+      return inProcessGateway.createChatThread(chatId, anchorMessageId, title)
     })
   )
 

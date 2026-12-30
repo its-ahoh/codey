@@ -496,6 +496,11 @@ declare global {
         get: () => Promise<IpcResult<{ agent?: string; model?: string }>>
         set: (updates: { agent?: string; model?: string }) => Promise<IpcResult<void>>
       }
+      /** The agent + model side threads run on; empty means "same as the main chat". */
+      threadSettings: {
+        get: () => Promise<IpcResult<{ agent?: string; model?: string }>>
+        set: (updates: { agent?: string; model?: string }) => Promise<IpcResult<void>>
+      }
       plugins: {
         list: () => Promise<IpcResult<PluginInfo[]>>
         install: (id: string, force?: boolean) => Promise<IpcResult<PluginInstallResult>>
@@ -626,6 +631,7 @@ declare global {
         inviteBots: (chatId: string, title: string, members: string[], context: string) => Promise<IpcResult<Chat>>
         createBotGroup: (title: string, members: string[]) => Promise<IpcResult<Chat>>
         createTask: (chatId: string, title: string) => Promise<IpcResult<Chat>>
+        createThread: (chatId: string, anchorMessageId: string, title: string) => Promise<IpcResult<{ chat: Chat; threadId: string }>>
         send: (payload: { chatId: string; text: string; messageIds?: import('@codey/core').ChatTurnMessageIds; taskRoute?: import('@codey/core').ChatTaskRoute; attachments?: Array<{ id: string; name: string; path: string; mimeType: string; size: number }> }) => Promise<IpcResult<{ response: string; chatId: string; tokens?: number; durationSec?: number }>>
         stop: (chatId: string) => Promise<IpcResult<boolean>>
         onResume: (handler: () => void) => () => void

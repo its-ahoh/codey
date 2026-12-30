@@ -1,0 +1,25 @@
+import { describe, expect, it } from 'vitest'
+import { mainChatOf, withMainChat } from './mainChatSetting'
+
+describe('main chat setting', () => {
+  it('reads row 1, with the model the gateway would pick for its agent', () => {
+    expect(mainChatOf([])).toBeUndefined()
+    expect(mainChatOf([{ agent: 'codex', model: 'gpt' }, { agent: 'claude-code' }])).toEqual({ agent: 'codex', model: 'gpt' })
+    expect(mainChatOf([{ agent: 'codex' }, { agent: 'codex', model: 'gpt' }])).toEqual({ agent: 'codex', model: 'gpt' })
+    expect(mainChatOf([{ agent: 'codex' }, { agent: 'claude-code', model: 'opus' }])).toEqual({ agent: 'codex', model: undefined })
+  })
+
+  it('replaces row 1 and keeps the rest as the fallback chain', () => {
+    const order = [{ agent: 'codex', model: 'gpt' }, { agent: 'claude-code', model: 'opus' }, { agent: 'pi' }]
+    expect(withMainChat(order, { agent: 'claude-code', model: 'opus' })).toEqual([{ agent: 'claude-code', model: 'opus' }, { agent: 'pi' }])
+    expect(withMainChat(order, { agent: 'codex', model: 'mini' })).toEqual([{ agent: 'codex', model: 'mini' }, { agent: 'claude-code', model: 'opus' }, { agent: 'pi' }])
+    expect(withMainChat([], { agent: 'codex' })).toEqual([{ agent: 'codex' }])
+  })
+
+  it('means the agent default when the model is cleared', () => {
+    const order = [{ agent: 'codex', model: 'gpt' }, { agent: 'codex', model: 'mini' }, { agent: 'pi', model: 'x' }]
+    const next = withMainChat(order, { agent: 'codex' })
+    expect(next).toEqual([{ agent: 'codex' }, { agent: 'pi', model: 'x' }])
+    expect(mainChatOf(next)).toEqual({ agent: 'codex', model: undefined })
+  })
+})

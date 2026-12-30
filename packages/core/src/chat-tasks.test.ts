@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Chat } from './types/chat';
-import { chatSessionScope, chatTaskContext, resolveChatTask } from './chat-tasks';
+import { chatSessionScope, chatTaskContext, chatThreadIds, chatUsesSessionScope, mainConversation, resolveChatTask, threadExecution } from './chat-tasks';
 
 const chat: Chat = {
   id: 'chat', title: 'Alice', workspaceName: 'main', selection: { type: 'bot', name: 'alice' },
@@ -62,5 +62,48 @@ describe('context boundaries', () => {
       chatSessionScope(chat, 'website', '/a', { role: 'engineer' }),
       chatSessionScope({ ...chat, selection: { type: 'bot', name: 'ben' } }, 'website', '/a', { role: 'designer' }),
     ]) expect(scope).not.toBe(original);
+  });
+});
+
+describe('threads', () => {
+  const threaded: Chat = {
+    id: 'chat', title: 'Chat', workspaceName: 'main', selection: { type: 'none' }, createdAt: 1, updatedAt: 1,
+    tasks: [{ id: 't1', title: 'Why a queue?', anchorMessageId: 'a1', createdAt: 1, updatedAt: 1 }],
+    messages: [
+      { id: 'u1', role: 'user', content: 'Plan it', timestamp: 1 },
+      { id: 'a1', role: 'assistant', content: 'Use a queue', timestamp: 2 },
+      { id: 'u2', role: 'user', content: 'Build it', timestamp: 3 },
+      { id: 't-u1', role: 'user', content: 'Why a queue?', timestamp: 4, taskId: 't1' },
+      { id: 'a2', role: 'assistant', content: 'Built', timestamp: 5 },
+      { id: 't-a1', role: 'assistant', content: 'Because order matters', timestamp: 6, taskId: 't1' },
+    ],
+  };
+  it('reads the chat up to the branch point, then only its own messages', () => {
+    expect(chatTaskContext(threaded, 't1').messages.map(m => m.id)).toEqual(['u1', 'a1', 't-u1', 't-a1']);
+  });
+  it('stays out of the main conversation', () => {
+    expect(chatTaskContext(threaded).messages.map(m => m.id)).toEqual(['u1', 'a1', 'u2', 'a2']);
+    expect(mainConversation(threaded).messages.map(m => m.id)).toEqual(['u1', 'a1', 'u2', 'a2']);
+    expect(mainConversation({ ...threaded, tasks: undefined })).toEqual({ ...threaded, tasks: undefined });
+  });
+  it('falls back to its own messages when the branch point is gone', () => {
+    const orphan = { ...threaded, messages: threaded.messages.filter(m => m.id !== 'a1') };
+    expect(chatTaskContext(orphan, 't1').messages.map(m => m.id)).toEqual(['t-u1', 't-a1']);
+  });
+  it('runs on the Threads setting, and on the main chat for what it leaves out', () => {
+    const main = { agent: 'claude-code', model: 'big' };
+    expect(threadExecution(main, undefined)).toEqual(main);
+    expect(threadExecution(main, {})).toEqual(main);
+    expect(threadExecution(main, { agent: 'claude-code', model: 'small' })).toEqual({ agent: 'claude-code', model: 'small' });
+    expect(threadExecution(main, { model: 'small' })).toEqual({ agent: 'claude-code', model: 'small' });
+    // Another agent cannot run the main chat's model: it uses its own default.
+    expect(threadExecution(main, { agent: 'codex' })).toEqual({ agent: 'codex', model: undefined });
+  });
+  it('leaves the main conversation on its unscoped session', () => {
+    expect([...chatThreadIds(threaded)]).toEqual(['t1']);
+    expect(chatUsesSessionScope(threaded, undefined)).toBe(false);
+    expect(chatUsesSessionScope(threaded, 't1')).toBe(true);
+    // A chat with a plain task keeps scoping every conversation, as before.
+    expect(chatUsesSessionScope(chat, undefined)).toBe(true);
   });
 });

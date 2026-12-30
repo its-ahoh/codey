@@ -630,3 +630,63 @@ describe('Always use a worktree setting', () => {
     expect(calls[1].prompt).toContain('before you create, edit or delete any file');
   });
 });
+
+describe('thread execution', () => {
+  it('gives a thread the main chat up to its branch point and keeps both sides apart', async () => {
+    const { gateway, manager, calls, root } = setup();
+    const chat = manager.create({ workspaceName: 'main' });
+    const fanOut = vi.fn(async () => {});
+    Object.assign(gateway, { fanOutToOtherRoutes: fanOut });
+    const send = (text: string, taskId?: string, ids?: { userMessageId: string; assistantMessageId: string }) =>
+      gateway.sendToChat(chat.id, text, () => {}, undefined, undefined, taskId ? { taskId } : undefined, ids);
+
+    await send('MAIN PLAN', undefined, { userMessageId: 'u1', assistantMessageId: 'a1' });
+    const { threadId } = await gateway.createChatThread(chat.id, 'a1', 'Why?');
+    await send('MAIN AFTER BRANCH');
+    fanOut.mockClear();
+
+    await send('THREAD QUESTION', threadId);
+    const threadCall = calls[calls.length - 1];
+    // A thread is its own agent session, started from the history it branched from.
+    expect(threadCall.resumeSessionId).toBeUndefined();
+    expect(threadCall.prompt).toContain('MAIN PLAN');
+    expect(threadCall.prompt).toContain('[Side thread: Why?]');
+    expect(threadCall.prompt).not.toContain('MAIN AFTER BRANCH');
+    // It lives in the Mac app only: nothing is mirrored to a linked channel.
+    expect(fanOut).not.toHaveBeenCalled();
+
+    // An unrouted message goes on in the main chat, on its original session.
+    await send('MAIN AGAIN');
+    const mainCall = calls[calls.length - 1];
+    expect(mainCall.resumeSessionId).toBe('session-1');
+    expect(mainCall.prompt).not.toContain('THREAD QUESTION');
+    expect(manager.get(chat.id)!.messages.map(m => m.taskId ?? 'main')).toEqual(
+      ['main', 'main', 'main', 'main', threadId, threadId, 'main', 'main']);
+    expect(fanOut).toHaveBeenCalled();
+    void root;
+  });
+
+  it('runs a thread on the Threads setting and leaves the main chat on its own model', async () => {
+    const { gateway, manager, calls, run } = setup();
+    const chat = manager.create({ workspaceName: 'main' });
+    manager.updateAgentModel(chat.id, 'codex', 'big');
+    Object.assign(gateway, { config: { threads: { agent: 'claude-code', model: 'small' } } });
+    const send = (text: string, taskId?: string, ids?: { userMessageId: string; assistantMessageId: string }) =>
+      gateway.sendToChat(chat.id, text, () => {}, undefined, undefined, taskId ? { taskId } : undefined, ids);
+
+    await send('MAIN', undefined, { userMessageId: 'u1', assistantMessageId: 'a1' });
+    expect(run.mock.calls.at(-1)![0]).toBe('codex');
+    expect(calls.at(-1)!.model).toMatchObject({ model: 'big' });
+
+    const { threadId } = await gateway.createChatThread(chat.id, 'a1', 'Why?');
+    await send('THREAD', threadId);
+    expect(run.mock.calls.at(-1)![0]).toBe('claude-code');
+    expect(calls.at(-1)!.model).toMatchObject({ model: 'small' });
+
+    // No setting: the thread follows the main chat.
+    Object.assign(gateway, { config: {} });
+    await send('THREAD AGAIN', threadId);
+    expect(run.mock.calls.at(-1)![0]).toBe('codex');
+    expect(calls.at(-1)!.model).toMatchObject({ model: 'big' });
+  });
+});

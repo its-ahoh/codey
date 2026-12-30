@@ -7,6 +7,7 @@ import { ProviderButton, ProviderLogo, ProviderPickerModal } from './ProviderPic
 import type { CatalogModel, CatalogProvider } from '../codey-api'
 import { ApiKeyEditor, type ApiKeyEntry } from './ApiKeyEditor'
 import { AGENT_API_TYPE, AGENT_NAMES, ApiType, CLI_DEFAULT_MODEL, agentsPinnedTo, missingAllEndpoints, modelFitsApiType } from './modelApiType'
+import { mainChatOf, withMainChat } from './mainChatSetting'
 
 interface SettingsTabProps {
   isGatewayRunning: boolean
@@ -461,6 +462,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({ isGatewayRunning }) =>
   const [fallback, setFallback] = useState<FallbackCfg>({ enabled: true, order: [] })
   const [advisor, setAdvisor] = useState<{ agent: string; model: string }>({ agent: '', model: '' })
   const [aide, setAide] = useState<{ agent: string; model: string }>({ agent: '', model: '' })
+  const [threads, setThreads] = useState<{ agent: string; model: string }>({ agent: '', model: '' })
   const [apis, setApis] = useState<ApiKeyEntry[]>([])
   const [providers, setProviders] = useState<CatalogProvider[]>([])
   const [creating, setCreating] = useState(false)
@@ -469,13 +471,15 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({ isGatewayRunning }) =>
   const reload = useCallback(async () => {
     setError(null)
     try {
-      const [m, f, d, ai, a] = await Promise.all([
+      const [m, f, d, ai, a, th] = await Promise.all([
         unwrap(await window.codey.models.list()),
         unwrap(await window.codey.fallback.get()),
         unwrap(await window.codey.dispatcher.get()),
         unwrap(await window.codey.aide.get()),
         unwrap(await window.codey.apiKeys.list()),
+        unwrap(await window.codey.threadSettings.get()),
       ])
+      setThreads({ agent: th.agent ?? '', model: th.model ?? '' })
       setModels(m); setFallback(f as FallbackCfg)
       setAdvisor({ agent: d.agent ?? '', model: d.model ?? '' })
       setAide({ agent: ai.agent ?? '', model: ai.model ?? '' })
@@ -538,6 +542,37 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({ isGatewayRunning }) =>
     }))
   }
 
+  const updateThreads = async (next: { agent: string; model: string }) => {
+    setThreads(next)
+    await unwrap(await window.codey.threadSettings.set({
+      agent: next.agent || undefined,
+      model: next.model || undefined,
+    }))
+  }
+
+  const modelsFor = (agent: string | undefined) => {
+    const want = agent ? AGENT_API_TYPE[agent] : undefined
+    return [...models]
+      .filter(m => modelFitsApiType(m.apiType, want))
+      .sort((a, b) => a.model.localeCompare(b.model))
+  }
+  // The main chat is row 1 of the fallback list, shown here under its own
+  // name so nobody has to know that to change it.
+  const mainChat = mainChatOf(fallback.order)
+  const updateMainChat = (next: { agent: string; model?: string }) => {
+    // A model belongs to an agent: drop one the new agent cannot run.
+    const fits = !next.model || modelsFor(next.agent).some(m => m.model === next.model)
+    void updateFallback({ ...fallback, order: withMainChat(fallback.order, fits ? next : { agent: next.agent }) })
+  }
+  // With no agent of their own, threads run on the main chat's agent.
+  const threadAgent = threads.agent || mainChat?.agent
+  const threadFollowsMain = !threads.agent || threads.agent === mainChat?.agent
+  const pickerRow: React.CSSProperties = {
+    display: 'flex', alignItems: 'center', gap: 8,
+    background: C.surface2, border: `1px solid ${C.border}`, borderRadius: 8,
+    padding: '8px 12px',
+  }
+
   // Mirror the fallback editor's filter: when an agent is picked, only show
   // models compatible with its apiType. When no agent is picked, show all.
   const advisorModels = (() => {
@@ -564,7 +599,64 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({ isGatewayRunning }) =>
     <div style={pageStyle}>
       {error && <div style={{ background: C.red + '22', color: C.red, padding: 10, borderRadius: 8, marginBottom: 10, fontSize: 12 }}>{error}</div>}
 
-      <Section first title="Advisor" description="Picks bots and coordinates teams."/>
+      <Section first title="Main chat" description="Runs your main conversation. A chat can still pick its own."/>
+      <div style={pickerRow}>
+        <select
+          aria-label="Main chat agent"
+          value={mainChat?.agent ?? ''}
+          onChange={e => { if (e.target.value) updateMainChat({ agent: e.target.value, model: mainChat?.model }) }}
+          style={{ ...selectStyle, width: 130 }}
+        >
+          {!mainChat && <option value="">Select Agent</option>}
+          {AGENT_NAMES.map(a => (
+            <option key={a} value={a}>{a}</option>
+          ))}
+        </select>
+        <select
+          aria-label="Main chat model"
+          value={mainChat?.model ?? ''}
+          disabled={!mainChat}
+          onChange={e => { if (mainChat) updateMainChat({ agent: mainChat.agent, model: e.target.value || undefined }) }}
+          style={{ ...selectStyle, flex: 1, minWidth: 0 }}
+        >
+          <option value="">{CLI_DEFAULT_MODEL}</option>
+          {modelsFor(mainChat?.agent).map(m => (
+            <option key={m.model} value={m.model}>{m.model} [{m.apiType}]</option>
+          ))}
+        </select>
+      </div>
+
+      <Section title="Threads" description="Runs side threads. A smaller model keeps them quick and cheap."/>
+      <div style={pickerRow}>
+        <select
+          aria-label="Thread agent"
+          value={threads.agent}
+          onChange={e => {
+            const nextAgent = e.target.value
+            const keepModel = !threads.model || modelsFor(nextAgent || mainChat?.agent).some(m => m.model === threads.model)
+            void updateThreads({ agent: nextAgent, model: keepModel ? threads.model : '' })
+          }}
+          style={{ ...selectStyle, width: 130 }}
+        >
+          <option value="">Same as main</option>
+          {AGENT_NAMES.map(a => (
+            <option key={a} value={a}>{a}</option>
+          ))}
+        </select>
+        <select
+          aria-label="Thread model"
+          value={threads.model}
+          onChange={e => void updateThreads({ agent: threads.agent, model: e.target.value })}
+          style={{ ...selectStyle, flex: 1, minWidth: 0 }}
+        >
+          <option value="">{threadFollowsMain ? 'Same as main chat' : CLI_DEFAULT_MODEL}</option>
+          {modelsFor(threadAgent).map(m => (
+            <option key={m.model} value={m.model}>{m.model} [{m.apiType}]</option>
+          ))}
+        </select>
+      </div>
+
+      <Section title="Advisor" description="Picks bots and coordinates teams."/>
       <div style={{
         display: 'flex', alignItems: 'center', gap: 8,
         background: C.surface2, border: `1px solid ${C.border}`, borderRadius: 8,
