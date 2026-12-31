@@ -273,6 +273,7 @@ export interface BrowserProfileSummary {
 export interface BrowserLoginWaitEvent {
   id: string
   chatId: string
+  threadId?: string
   status: 'watching' | 'changed' | 'expired'
   startedAt: number
   expiresAt: number
@@ -705,7 +706,7 @@ declare global {
         onState: (handler: (state: CoreState) => void) => () => void
       }
       notify: {
-        onOpenChat: (handler: (msg: { chatId: string }) => void) => () => void
+        onOpenChat: (handler: (msg: { chatId: string; threadId?: string }) => void) => () => void
         onOpenSettings: (handler: () => void) => () => void
       }
       capture: {

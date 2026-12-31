@@ -13,7 +13,7 @@ import { changedFileCount } from './FilesPanel'
 import { nowAsk, nowProgress } from './nowPanelModel'
 
 const brief = (status: TaskBrief['state']['status'], extra: Partial<TaskBrief> = {}): TaskBrief => ({
-  goal: 'Ship threads', state: { progress: 40, status }, timeline: [], generatedAt: 1, ...extra,
+  goal: 'Ship threads', state: { progress: 40, status }, timeline: [], generatedAt: 9, ...extra,
 } as TaskBrief)
 const pending = { mode: 'sequential', askingBot: 'ben', question: 'Which color?' } as unknown as NonNullable<Chat['pendingTeam']>
 const call = (id: string, message: string, extra: Partial<ToolCallEntry> = {}): ToolCallEntry =>
@@ -27,7 +27,7 @@ const chatWith = (extra: Partial<Chat> = {}, reply: Partial<ChatMessage> = {}): 
   ...extra,
 })
 const now = (chat: Chat, extra: Partial<React.ComponentProps<typeof NowPanel>> = {}) => renderToStaticMarkup(React.createElement(NowPanel, {
-  chat, selectedTurnId: 'a1', followLatest: true, onFollowLatest: () => {}, briefEnabled: true, briefLoading: false,
+  chat, selectedTurnId: 'a1', followLatest: true, onFollowLatest: () => {}, briefEnabled: true, briefLoading: false, running: false,
   onShown: () => {}, onAnswer: () => {}, ...extra,
 }))
 
@@ -41,10 +41,16 @@ describe('now page model', () => {
   })
   it('puts a paused team before a suggested step, and marks only real waiting', () => {
     const next = { nextAction: { text: 'Merge it', messageId: 'a1' } }
-    expect(nowAsk(pending, brief('working', next))).toEqual({ text: 'ben asks: Which color?', waiting: true })
-    expect(nowAsk(undefined, brief('waiting', next))).toMatchObject({ text: 'Merge it', messageId: 'a1', waiting: true })
-    expect(nowAsk(undefined, brief('done', next))).toMatchObject({ waiting: false })
-    expect(nowAsk(undefined, brief('done'))).toBeUndefined()
+    const ask = (taskBrief: TaskBrief, extra: Partial<Chat> = {}, running = false) => nowAsk(chatWith({ taskBrief, ...extra }), taskBrief, running)
+    expect(ask(brief('working', next), { pendingTeam: pending })).toEqual({ text: 'ben asks: Which color?', waiting: true })
+    expect(ask(brief('waiting', next))).toMatchObject({ text: 'Merge it', messageId: 'a1', waiting: true })
+    expect(ask(brief('done', next))).toMatchObject({ waiting: false })
+    expect(ask(brief('done'))).toBeUndefined()
+    // Once answered, neither question is shown again: not while the answer is
+    // worked on, and not from a brief written before it.
+    expect(ask(brief('waiting', next), { pendingTeam: pending }, true)).toBeUndefined()
+    expect(ask(brief('waiting', { ...next, generatedAt: 1 }))).toBeUndefined()
+    expect(nowProgress(undefined, brief('waiting'), true)).toEqual({ label: 'Working' })
   })
 })
 
@@ -80,6 +86,20 @@ describe('ToolCallList', () => {
     ])
     expect(rows).toMatchObject([{ id: 's1', message: 'Bash(ls)', done: true, output: 'a.txt' }, { id: 's2', message: 'Bash(pwd)', done: false }])
   })
+  it('pairs calls of one tool that run at once by their own id', () => {
+    const rows = toolCallRows([
+      call('s1', 'x', { callId: 'A', input: { command: 'slow' } }), call('s2', 'y', { callId: 'B', input: { command: 'fast' } }),
+      call('e1', 'Bash: done', { type: 'tool_end', callId: 'B', output: 'fast result' }),
+    ])
+    expect(rows).toMatchObject([{ message: 'Bash(slow)', done: false }, { message: 'Bash(fast)', done: true, output: 'fast result' }])
+  })
+  it('says which calls failed, in saved chats too', () => {
+    const list = (end: Partial<ToolCallEntry>) => renderToStaticMarkup(React.createElement(ToolCallList, { minimal: true, toolCalls: [call('s', 'ls'), call('e', 'Bash: done', { type: 'tool_end', ...end })] }))
+    expect(list({ failed: true })).toContain('Failed')
+    expect(list({ message: 'Bash: failed' })).toContain('Failed')
+    expect(list({ message: 'Bash failed' })).toContain('Failed')
+    expect(list({})).not.toContain('Failed')
+  })
   it('marks a call as running only while its turn runs', () => {
     const list = (settled: boolean) => renderToStaticMarkup(React.createElement(ToolCallList, { toolCalls: [call('1', 'ls')], minimal: true, settled }))
     expect(list(false)).toContain('aria-label="Running"')
@@ -96,14 +116,19 @@ describe('ToolCallList', () => {
 })
 
 describe('right panel tabs', () => {
-  it('has one row: three tabs with counts, then the two tools', () => {
-    const html = renderToStaticMarkup(React.createElement(WorkspaceDock, {
-      tool: 'files', width: 400, page: 'PAGE', fileCount: 3, sideCount: 0, chatId: 'c',
+  it('has one row: four tabs with counts, then the two tools', () => {
+    const dock = (width: number) => renderToStaticMarkup(React.createElement(WorkspaceDock, {
+      tool: 'files', width, page: 'PAGE', fileCount: 3, threadCount: 0, busy: { quick: true }, chatId: 'c',
       onSelectTool: () => {}, onClose: () => {}, onResize: () => {}, onDockTerminalBottom: () => {},
     }))
-    expect(html.match(/role="tab"/g)).toHaveLength(3)
+    const html = dock(500)
+    expect(html.match(/role="tab"/g)).toHaveLength(4)
     expect(html).toMatch(/aria-selected="true"[^>]*>Files<span[^>]*>3</)
-    expect(html).toMatch(/>Side chats<\/button>/)
+    expect(html).toMatch(/>Threads<\/button>/)
+    expect(html).toMatch(/>Quick questions<span[^>]*aria-label="Working"/)
+    // Shortened where the row would not fit, with the full name on hover.
+    expect(dock(400)).toMatch(/title="Quick questions"[^>]*>Quick</)
+    expect(dock(320)).toMatch(/>Files<\/button>/)
     expect(html).toContain('PAGE')
     expect(html).toContain('aria-label="Terminal"')
     expect(html).toContain('aria-label="Browser"')

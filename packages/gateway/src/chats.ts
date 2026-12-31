@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
-import { chatTaskContext, isThreadTask, Chat, ChatCompaction, ChatMessage, ChatSelection, ChatRoute, ChannelKind, ChecklistItem, TaskBrief, ThinkingEffort } from '@codey/core';
+import { chatTaskContext, discussionChatId, isThreadTask, Chat, ChatCompaction, ChatMessage, ChatSelection, ChatRoute, ChannelKind, ChecklistItem, TaskBrief, ThinkingEffort } from '@codey/core';
 import { Logger } from './logger';
 
 const log = Logger.getInstance();
@@ -390,6 +390,7 @@ export class ChatManager {
     // They are rewritten on every use, so drop them all rather than leave
     // one behind under another thread's name.
     try { fs.rmSync(path.join(this.chatsDir(chat.workspaceName), `${chat.id}.tasks`), { recursive: true, force: true }); } catch { /* rebuilt on next use */ }
+    try { fs.rmSync(path.join(this.chatsDir(chat.workspaceName), discussionChatId(chat.id, threadId)), { recursive: true, force: true }); } catch { /* leftovers of a finished discussion */ }
     chat.updatedAt = Date.now();
     this.persist(chat);
     this.rewriteTranscript(chat);
@@ -567,7 +568,9 @@ export class ChatManager {
     if (changed) this.persist(chat);
   }
 
-  /** Drop one agent's session, or every session when no agent is given. */
+  /** Drop one agent's session in one conversation, or every session when no
+   *  agent is given. No `scopeKey` is a scope of its own: the main conversation
+   *  of a chat without older tasks. A thread's session is not touched by it. */
   clearSessionAnchor(
     chatId: string,
     agent?: NonNullable<Chat['sessionAnchor']>['agent'],
@@ -580,11 +583,9 @@ export class ChatManager {
       delete chat.sessionAnchor;
       delete chat.sessionAnchors;
     } else {
-      const before = chat.sessionAnchors?.length ?? 0;
-      chat.sessionAnchors = chat.sessionAnchors?.filter(item => item.agent !== agent || (scopeKey !== undefined && item.scopeKey !== scopeKey));
-      if (chat.sessionAnchors?.length === 0) delete chat.sessionAnchors;
-      if (chat.sessionAnchor?.agent === agent && scopeKey === undefined) delete chat.sessionAnchor;
-      if (before === (chat.sessionAnchors?.length ?? 0) && chat.sessionAnchor) return;
+      chat.sessionAnchors = chat.sessionAnchors?.filter(item => item.agent !== agent || item.scopeKey !== scopeKey);
+      if (!chat.sessionAnchors?.length) delete chat.sessionAnchors;
+      if (chat.sessionAnchor?.agent === agent && chat.sessionAnchor.scopeKey === scopeKey) delete chat.sessionAnchor;
     }
     chat.updatedAt = Date.now();
     this.persist(chat);

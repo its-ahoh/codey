@@ -4,7 +4,7 @@ import type { Chat, ChatMessage, FileAttachment, ToolCallEntry } from '../types'
 import { ToolCallList } from './ToolCallList'
 import { UIIcon } from './UIIcons'
 import { checklistWindow, currentChecklistItem } from './checklistView'
-import { formatAgo } from './taskHudView'
+import { formatAgo, isTaskBriefStale } from './taskHudView'
 import { nowAsk, nowProgress } from './nowPanelModel'
 import { PanelEmpty, PanelSection, panel } from './panelAtoms'
 
@@ -18,6 +18,8 @@ interface Props {
    *  tool calls show either way. */
   briefEnabled: boolean
   briefLoading: boolean
+  /** A turn of the main conversation is running. */
+  running: boolean
   /** The page came on screen: refresh a stale brief. */
   onShown: () => void
   /** Focus the composer, on the reply that asked when there is one. */
@@ -36,13 +38,13 @@ const clamp = (lines: number): React.CSSProperties => ({
  * the agent is doing, and what happened before, on one page.
  */
 export const NowPanel: React.FC<Props> = ({
-  chat, selectedTurnId, followLatest, onFollowLatest, briefEnabled, briefLoading, onShown, onAnswer,
+  chat, selectedTurnId, followLatest, onFollowLatest, briefEnabled, briefLoading, running, onShown, onAnswer,
 }) => {
   React.useEffect(() => { onShown() }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const brief = briefEnabled ? chat.taskBrief : undefined
-  const progress = nowProgress(chat.checklist, brief)
-  const ask = nowAsk(chat.pendingTeam, brief)
+  const progress = nowProgress(chat.checklist, brief, running && isTaskBriefStale(chat))
+  const ask = nowAsk(chat, brief, running)
   const turnIndex = selectedTurnId ? chat.messages.findIndex(m => m.id === selectedTurnId && m.role === 'assistant') : -1
   const turn = turnIndex >= 0 ? chat.messages[turnIndex] : undefined
   // The prompt that produced this turn: its files are part of what it works on.
@@ -66,15 +68,15 @@ export const NowPanel: React.FC<Props> = ({
           {brief && <div style={{ fontSize: 14, fontWeight: 600, lineHeight: 1.4, ...clamp(2) }}>{brief.goal}</div>}
           {progress && (
             <>
-              <div
+              {progress.percent !== undefined && <div
                 role="progressbar" aria-label="Task progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.percent}
                 style={{ height: 4, borderRadius: 2, overflow: 'hidden', background: C.surface3, margin: brief ? '9px 0 6px' : '0 0 6px' }}
               >
                 <div style={{ height: '100%', width: `${progress.percent}%`, background: C.accent }} />
-              </div>
+              </div>}
               <div style={{ ...panel.heading, marginBottom: 0 }}>
                 <span style={panel.rowText}>{progress.label}</span>
-                <span>{briefLoading ? 'Updating…' : `${progress.percent}%`}</span>
+                <span>{briefLoading ? 'Updating…' : progress.percent !== undefined ? `${progress.percent}%` : ''}</span>
               </div>
             </>
           )}

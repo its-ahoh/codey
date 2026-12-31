@@ -247,7 +247,7 @@ export const BrowserPanel: React.FC<Props> = ({
       if (!menuRef.current?.contains(target) && !menuButtonRef.current?.contains(target)) setBrowserMenuOpen(false)
     }
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setBrowserMenuOpen(false)
+      if (event.key === 'Escape') { event.preventDefault(); setBrowserMenuOpen(false) }
     }
     document.addEventListener('mousedown', closeMenu)
     document.addEventListener('keydown', closeOnEscape)

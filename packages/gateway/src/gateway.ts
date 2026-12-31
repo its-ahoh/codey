@@ -6,12 +6,12 @@ import { inheritWorktreeMemory } from './worktree-memory';
 import { CoMemoClient, type AgentRunLeaseProvider } from '@codey/core';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { chatTaskForMessage } from './automatic-chat-task';
-import { chatTaskContext, chatSessionScope, chatUsesSessionScope, isThreadTask, chatTurnKey, isTurnOfChat, mainConversation, modelFitsApiType, pausedTeamOf, threadExecution, threadOfRoute, revertCodexTurns, forkOpenCodeSession, forkPiSession, type ChatTaskRoute, type ChatTurnMessageIds } from '@codey/core';
+import { chatTaskContext, quickQuestionContext, hasPlainTasks, chatSessionScope, chatUsesSessionScope, isThreadTask, chatTurnKey, isTurnOfChat, mainConversation, modelFitsApiType, pausedTeamOf, threadExecution, threadOfRoute, revertCodexTurns, forkOpenCodeSession, forkPiSession, type ChatTaskRoute, type ChatTurnMessageIds } from '@codey/core';
 import { publishTeamFinal, composeTeamFinal, planTeamFooter, isSoloRun, parseTeamResultLines, teamStepRecords, TeamStepRecord } from './team-finalizer';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
-import { writeTranscriptSlice, TranscriptSlice, AgentRequest, AgentResponse, AideOptions, ChannelKind, Chat, ChatCompaction, ChatRoute, FallbackEntry, GatewayConfig, GatewayResponse, UserMessage, CodingAgent, ModelConfig, ChannelType, ChannelConfig, ChatMessage, ToolCallEntry, runAdvisor, summarizeChatMessages, generateChatTitle, generateTaskBrief, generateAideTurnDigest, runAide, TaskBrief, AdvisorTurn, AdvisorHistoryEntry, parseAskUser, parseAsk, parseBotMentions, PendingTeamState, discussionDir, controlPath, summaryPath, topicPath, opinionPath, initDiscussionDir, TeamBlackboard, BlackboardSnapshot, BotAnchor, parseAskAdvisor, stripAskAdvisor, buildSoloAdvisorPrompt, buildSoloAdvisorFollowupPrompt, SoloAdvisorInput, SoloAdvisorFollowupInput, TeamGraph, validateGraph, startRun, advance, resolveEdge, outgoingEdges, eligibleEdges, runJudge, JudgeInput, JudgeDecision, TeamGraphEdge, GraphRunState, SkillEntry, SkillStore, RunTrace, DistillDeps, DistillResult, applySkill, playbookSkillName, playbookNameTaken, writePlaybookSkill, removePlaybookSkill, absorbPlaybookEdit, reconcilePlaybookSkills, playbookSkillsUsed, PlaybookHome, distillCandidate, evolveSkill, isLowSignalTrace, stepsFrom, clusterProcedures, induceTemplate, nameTemplate, ClusterReport, ProcedureCluster, hasProcedureData, RECENT_TRACES_MAX, Automation, AutomationRun, AutomationEvent, AutomationCheck, renderBrief, automationChatTurn, classifyDryRun, DryRunVerdict, parseVoiceCommand, VoiceCommand, pickVoiceAck, needsDigest, buildSpeechDigestPrompt, stripForSpeech, needsPolish, buildVoicePolishPrompt, sanitizePolished, DEFAULT_POLISH_TIMEOUT_MS, splitIntoSentences, SentenceAccumulator, ConversationDigestCache, VoiceConverseEvent, buildTeamFastPathPrompt, parseTeamFastPathDecision, TeamFastPathDecision, finalizeTeamRunSummary, TeamRunSummary, ThinkingEffort, DEFAULT_THINKING_EFFORT, ApiType, DEDICATED_API_TYPES, AGENT_API_TYPE, CLI_DEFAULT_MODEL, cliDefaultModelConfig, isCliDefaultModelConfig, unwiredAllProtocols } from '@codey/core';
+import { writeTranscriptSlice, TranscriptSlice, AgentRequest, AgentResponse, AideOptions, ChannelKind, Chat, ChatCompaction, ChatRoute, FallbackEntry, GatewayConfig, GatewayResponse, UserMessage, CodingAgent, ModelConfig, ChannelType, ChannelConfig, ChatMessage, ToolCallEntry, runAdvisor, summarizeChatMessages, generateChatTitle, generateTaskBrief, generateAideTurnDigest, runAide, TaskBrief, AdvisorTurn, AdvisorHistoryEntry, parseAskUser, parseAsk, parseBotMentions, PendingTeamState, discussionDir, discussionChatId, controlPath, summaryPath, topicPath, opinionPath, initDiscussionDir, TeamBlackboard, BlackboardSnapshot, BotAnchor, parseAskAdvisor, stripAskAdvisor, buildSoloAdvisorPrompt, buildSoloAdvisorFollowupPrompt, SoloAdvisorInput, SoloAdvisorFollowupInput, TeamGraph, validateGraph, startRun, advance, resolveEdge, outgoingEdges, eligibleEdges, runJudge, JudgeInput, JudgeDecision, TeamGraphEdge, GraphRunState, SkillEntry, SkillStore, RunTrace, DistillDeps, DistillResult, applySkill, playbookSkillName, playbookNameTaken, writePlaybookSkill, removePlaybookSkill, absorbPlaybookEdit, reconcilePlaybookSkills, playbookSkillsUsed, PlaybookHome, distillCandidate, evolveSkill, isLowSignalTrace, stepsFrom, clusterProcedures, induceTemplate, nameTemplate, ClusterReport, ProcedureCluster, hasProcedureData, RECENT_TRACES_MAX, Automation, AutomationRun, AutomationEvent, AutomationCheck, renderBrief, automationChatTurn, classifyDryRun, DryRunVerdict, parseVoiceCommand, VoiceCommand, pickVoiceAck, needsDigest, buildSpeechDigestPrompt, stripForSpeech, needsPolish, buildVoicePolishPrompt, sanitizePolished, DEFAULT_POLISH_TIMEOUT_MS, splitIntoSentences, SentenceAccumulator, ConversationDigestCache, VoiceConverseEvent, buildTeamFastPathPrompt, parseTeamFastPathDecision, TeamFastPathDecision, finalizeTeamRunSummary, TeamRunSummary, ThinkingEffort, DEFAULT_THINKING_EFFORT, ApiType, DEDICATED_API_TYPES, AGENT_API_TYPE, CLI_DEFAULT_MODEL, cliDefaultModelConfig, isCliDefaultModelConfig, unwiredAllProtocols } from '@codey/core';
 import { randomUUID, createHash } from 'crypto';
 import { AutomationStore } from './automations/store';
 import { AutomationEngine, TargetResult } from './automations/engine';
@@ -38,7 +38,7 @@ import { chatWorktreeParent, discardDisposableWorktree, discoverChatWorktree, en
 import { resolveEffort } from './effort-resolve';
 import { PairingStore, ChannelBinding } from './pairings';
 import { summarizePriorHistory } from './summary';
-import { chatStreamEventForStatus, isPersistableToolCall } from './chat-status-events';
+import { chatStreamEventForStatus, toolCallFacts, isPersistableToolCall } from './chat-status-events';
 import { ShellWriteTracker, isShellTool, shellCommandText, defaultGitRunner, defaultStatRunner, isFileChangeTool, fileChangePaths, PendingEditPaths } from './shell-write-tracker';
 import { WriteDiffRecorder, priorBlobs, mergeTurnFiles } from './write-diff-recorder';
 import { applyFileRestore, combineTurnFiles, pinTurnFiles, planBlocker, planFileRestore, repoRootOf, turnFilesRef, unpinTurnFiles } from './turn-files-undo';
@@ -335,7 +335,11 @@ export interface SkillInvoke {
 
 /** The task the running turn belongs to. Two turns of one chat can run at once
  *  (a thread and the main conversation), so it cannot be read off the chat. */
-const turnTaskContext = new AsyncLocalStorage<{ taskId?: string }>();
+const turnTaskContext = new AsyncLocalStorage<{
+  taskId?: string;
+  /** Gives back the turn's slot and stop handle. Safe to call twice. */
+  release?: () => void;
+}>();
 const memoryUsageContext = new AsyncLocalStorage<Map<string, NonNullable<ChatMessage['memoryUsed']>[number]>>();
 
 /**
@@ -384,6 +388,8 @@ export class Codey {
   /** Chats whose files an undo or redo is rewriting right now. A new turn
    *  waits for the promise; a second undo or redo is refused. */
   private chatRestores = new Map<string, Promise<void>>();
+  /** Agent sessions being taken back after an undo, by chat. */
+  private chatRewinds = new Map<string, Promise<unknown>>();
 
   /** An atomic persisted snapshot, available only after every turn has settled. */
   getSettledChat(chatId: string): Chat | null {
@@ -572,7 +578,7 @@ export class Codey {
       if (denials?.length) {
         try {
           if (opts.onPermissionDenials) opts.onPermissionDenials(denials);
-          else if (opts.browserChatId) this.chatEventListener?.({ type: 'permission_denials', chatId: opts.browserChatId, denials });
+          else if (opts.browserChatId) this.chatEventListener?.({ type: 'permission_denials', chatId: opts.browserChatId, threadId: this.runningThread(opts.browserChatId), denials });
         } catch { /* a disconnected UI must not prevent persisting the pause */ }
       }
       const result = teamInteractionResponse(response);
@@ -952,7 +958,7 @@ export class Codey {
       this.logger.info(`Restored ${restored} archived conversation(s) from disk`);
     }
     const wm = botManager || new BotManager('./bots');
-    this.workspaceManager = new WorkspaceManager(wm, workspaceDir || './workspaces', this.logger);
+    this.workspaceManager = new WorkspaceManager(wm, workspaceDir || './workspaces', this.logger, () => this.configManager?.getTeams() ?? {});
     this.chatManager = new ChatManager(this.workspaceManager.getWorkspacesRoot());
     this.chatManager.setCompactionRunner((chat) => this.runChatCompaction(chat));
     // Anchor pairings.json to the data root (parent of the workspaces dir),
@@ -4733,6 +4739,12 @@ Example: /model gpt-4.1 write a Python script`;
     return threadOfRoute(this.chatManager.get(chatId)!, { taskId });
   }
 
+  /** The thread the current turn of this chat runs in, if it runs in one. */
+  private runningThread(chatId: string): string | undefined {
+    const taskId = turnTaskContext.getStore()?.taskId;
+    return taskId && this.chatManager?.get(chatId) ? this.threadIdOf(chatId, taskId) : undefined;
+  }
+
   /** The agent + model a chat's turn runs on. A thread runs on the Threads
    *  setting where it names something, and on the main chat's for the rest. */
   private chatExecution(chat: Chat, threadId: string | undefined): { agent: CodingAgent; model?: string } {
@@ -4798,8 +4810,11 @@ Example: /model gpt-4.1 write a Python script`;
     const adHocMembers = 'members' in pending && pending.members?.length ? pending.members : undefined;
     const team: TeamConfig | undefined = globalBotChat
       ? { members: adHocMembers ?? globalBotChat.members, dispatch: pending.mode === 'auto' ? 'auto' : 'sequential' }
-      : this.workspaceManager.getTeam(pending.teamName)
-        ?? (adHocMembers ? { members: adHocMembers, dispatch: pending.mode === 'auto' ? 'auto' : 'sequential' } : undefined);
+      // The saved list wins over the team as it is now: `memberIndex` points
+      // into it, and the run may have been for one member only.
+      : adHocMembers
+        ? { ...this.workspaceManager.getTeam(pending.teamName), members: adHocMembers, dispatch: pending.mode === 'auto' ? 'auto' : 'sequential' }
+        : this.workspaceManager.getTeam(pending.teamName);
     if (!team) {
       recordResumeFailure('Team', `Team "${pending.teamName}" no longer exists`);
       await emitter.notify(`Team \`${pending.teamName}\` no longer exists; the paused run was dropped.`);
@@ -5507,7 +5522,7 @@ Example: /model gpt-4.1 write a Python script`;
               } else {
                 await teamDiffRecorder.primeBefore(teamEditPaths.start(parsed.tool, parsed.input, workingDir));
               }
-              botMsgs.onTool({ type: 'tool_start', tool: parsed.tool, message: parsed.message ?? '', input: parsed.input });
+              botMsgs.onTool({ type: 'tool_start', tool: parsed.tool, message: parsed.message ?? '', input: parsed.input, ...toolCallFacts(parsed) });
             } else if (parsed?.type === 'tool_end') {
               const writes = isShellTool(parsed.tool)
                 ? await teamWriteTracker.noteEnd()
@@ -5518,7 +5533,7 @@ Example: /model gpt-4.1 write a Python script`;
               // shell write was to a file still at HEAD (or not yet there).
               const writeDiffs = writes.length ? await teamDiffRecorder.record(writes, { cleanAtStart: isShellTool(parsed.tool) }) : [];
               botMsgs.onTool({
-                type: 'tool_end', tool: parsed.tool, message: parsed.message ?? '', output: parsed.output,
+                type: 'tool_end', tool: parsed.tool, message: parsed.message ?? '', output: parsed.output, ...toolCallFacts(parsed),
                 ...(writes.length ? { writes } : {}),
                 ...(writeDiffs.length ? { writeDiffs } : {}),
               });
@@ -5578,10 +5593,15 @@ Example: /model gpt-4.1 write a Python script`;
     if (team.dispatch === 'roundtable') {
       this.logger.info(`[parallel-debug] entering parallel branch`);
       const workspacesRoot = this.workspaceManager.getWorkspacesRoot();
+      // A thread and the main chat can each hold a discussion at the same
+      // time. The bots talk through files, so each conversation has its own
+      // folder: in a shared one, ending either would end both.
+      const discussionThread = this.threadIdOf(chatId, opts.taskId);
+      const discussionId = discussionChatId(chat.id, discussionThread);
       // Resume detection: if this chat has a completed/terminated discussion,
       // re-activate it instead of starting fresh. initDiscussionDir will
       // append a Continuation header to topic.md and reset control.md.
-      if (chat.discussion && (chat.discussion.status === 'done' || chat.discussion.status === 'terminated')) {
+      if (!discussionThread && chat.discussion && (chat.discussion.status === 'done' || chat.discussion.status === 'terminated')) {
         await initDiscussionDir(workspacesRoot, chat.workspaceName, chat.id, prompt, team.members);
       }
       if (!team.roundtable) {
@@ -5591,7 +5611,7 @@ Example: /model gpt-4.1 write a Python script`;
       }
       // Kept per conversation, so Stop in a thread stops the thread's run and
       // Stop in the main chat leaves it alone.
-      const runKey = chatTurnKey(chatId, this.threadIdOf(chatId, opts.taskId));
+      const runKey = chatTurnKey(chatId, discussionThread);
       // Pre-create one stub message per bot so streaming events are routed
       // per-bot. Serial modes use beginBot; parallel pre-creates them all.
       const botStep = new Map<string, number>(team.members.map((w, i) => [w, i + 1]));
@@ -5607,7 +5627,7 @@ Example: /model gpt-4.1 write a Python script`;
       const runner = new ParallelTeamRunner({
         workspacesRoot,
         workspace: chat.workspaceName,
-        chatId: chat.id,
+        chatId: discussionId,
         teamName: teamName,
         members: team.members,
         topic: prompt,
@@ -5634,9 +5654,9 @@ Example: /model gpt-4.1 write a Python script`;
             try {
               const parsed = typeof update === 'string' ? JSON.parse(update) : update;
               if (parsed?.type === 'tool_start') {
-                botMsgs.onTool({ type: 'tool_start', tool: parsed.tool, message: parsed.message ?? '', input: parsed.input }, botName);
+                botMsgs.onTool({ type: 'tool_start', tool: parsed.tool, message: parsed.message ?? '', input: parsed.input, ...toolCallFacts(parsed) }, botName);
               } else if (parsed?.type === 'tool_end') {
-                botMsgs.onTool({ type: 'tool_end', tool: parsed.tool, message: parsed.message ?? '', output: parsed.output }, botName);
+                botMsgs.onTool({ type: 'tool_end', tool: parsed.tool, message: parsed.message ?? '', output: parsed.output, ...toolCallFacts(parsed) }, botName);
               }
             } catch { /* non-JSON status */ }
           },
@@ -5675,12 +5695,12 @@ Example: /model gpt-4.1 write a Python script`;
           const wm = this.workspaceManager.getBotManager();
           return wm.buildParallelBotPrompt(botName, {
             topic: prompt,
-            controlPath: controlPath(workspacesRoot, chat.workspaceName, chat.id),
-            summaryPath: summaryPath(workspacesRoot, chat.workspaceName, chat.id),
-            ownOpinionPath: opinionPath(workspacesRoot, chat.workspaceName, chat.id, botName),
+            controlPath: controlPath(workspacesRoot, chat.workspaceName, discussionId),
+            summaryPath: summaryPath(workspacesRoot, chat.workspaceName, discussionId),
+            ownOpinionPath: opinionPath(workspacesRoot, chat.workspaceName, discussionId, botName),
             peerOpinions: team.members
               .filter(m => m !== botName)
-              .map(m => ({ name: m, path: opinionPath(workspacesRoot, chat.workspaceName, chat.id, m) })),
+              .map(m => ({ name: m, path: opinionPath(workspacesRoot, chat.workspaceName, discussionId, m) })),
           }) + "\nIf you need user input, finish with [ASK_USER]: question or [ASK_USER:choice]: question | option | option. Only your Bot will wait. If your next step depends on an unfinished peer, finish with [ASK: peer-name]: what you need; do not proceed until that peer provides a result. Ask the Advisor for decisions that must pause the entire team.";
         },
         onUserQuestion: q => {
@@ -5716,7 +5736,7 @@ Example: /model gpt-4.1 write a Python script`;
             );
           }
           const c = this.chatManager.get(chat.id);
-          if (c) {
+          if (c && !discussionThread) {
             c.discussion = { teamName, status: 'done', startedAt: c.discussion?.startedAt ?? Date.now(), terminatedReason: ev.reason };
             (c as any).updatedAt = Date.now();
           }
@@ -5729,7 +5749,7 @@ Example: /model gpt-4.1 write a Python script`;
         ),
       });
       const c0 = this.chatManager.get(chat.id);
-      if (c0) {
+      if (c0 && !discussionThread) {
         c0.discussion = { teamName, status: 'running', startedAt: Date.now() };
         (c0 as any).updatedAt = Date.now();
       }
@@ -6047,6 +6067,9 @@ Example: /model gpt-4.1 write a Python script`;
     // of the ~20 call sites.
     if (request.effort === undefined) {
       request = { ...request, effort: this.getDefaultEffort(agent) };
+    }
+    if (request.browserChatId) {
+      request = { ...request, browserThreadId: this.runningThread(request.browserChatId) };
     }
     const missing = folderMissingResponse(request.context?.workingDir);
     if (missing) {
@@ -6457,8 +6480,10 @@ Example: /model gpt-4.1 write a Python script`;
     this.qqAborts.set(chatId, abortController);
 
     const started = Date.now();
-    const prompt = buildQuickQuestionPrompt(chatTaskContext(chat), qqHistory, question, attachments, CHAT_CONTEXT_WINDOW,
-      this.historyDelivery(chatId));
+    const prompt = buildQuickQuestionPrompt(quickQuestionContext(chat), qqHistory, question, attachments, CHAT_CONTEXT_WINDOW,
+      // The transcript file holds only untagged messages, so it cannot stand in
+      // for a chat whose older tasks are part of what is being asked about.
+      hasPlainTasks(chat) ? {} : this.historyDelivery(chatId));
 
     let streamedText = '';
     const onStream = (text: string) => {
@@ -6582,14 +6607,18 @@ Example: /model gpt-4.1 write a Python script`;
       return { response: '', chatId };
     }
     this.pendingChatTurns.set(chatId, (this.pendingChatTurns.get(chatId) ?? 0) + 1);
+    const turn: { taskId?: string; release?: () => void } = {};
     try {
       // An undo or redo that got in first finishes before this turn reads the
       // chat or lets an agent write into the folder.
       // Only then: a turn otherwise starts without yielding first.
       const restoring = this.chatRestores?.get(chatId);
       if (restoring) await restoring;
-      return await turnTaskContext.run({}, () => memoryUsageContext.run(new Map(), () => this.sendToChatWithMemoryTrace(chatId, userTextParam, sinkParam, attachments, origin, taskRoute, messageIds)));
+      return await turnTaskContext.run(turn, () => memoryUsageContext.run(new Map(), () => this.sendToChatWithMemoryTrace(chatId, userTextParam, sinkParam, attachments, origin, taskRoute, messageIds)));
     } finally {
+      // A turn that threw before it got going still holds its slot and its
+      // stop handle. Left behind, the chat would look busy until a restart.
+      turn.release?.();
       const remaining = (this.pendingChatTurns.get(chatId) ?? 1) - 1;
       if (remaining) this.pendingChatTurns.set(chatId, remaining);
       else this.pendingChatTurns.delete(chatId);
@@ -6792,7 +6821,7 @@ Example: /model gpt-4.1 write a Python script`;
           this.pairingStore.setCurrentChat(route.channel, route.channelUserId, group.id);
         }
       }
-      const event: ChatStreamEvent = { type: 'chat_redirect', chatId, chat, target: group };
+      const event: ChatStreamEvent = { type: 'chat_redirect', chatId, chat, target: group, ...(threadId ? { threadId } : {}) };
       try { sinkParam(event); } catch { /* listener must not prevent execution */ }
       try { this.chatEventListener?.(event); } catch { /* listener must not prevent execution */ }
       return this.sendToChat(group.id, userTextParam, sinkParam, attachments, origin);
@@ -6831,7 +6860,10 @@ Example: /model gpt-4.1 write a Python script`;
       const ends = ev.type === 'done' || ev.type === 'stopped' || ev.type === 'error';
       if (turnEnded && !ends && ev.type !== 'workspace_ready' && !(ev.type === 'info' && ev.skillNotice)) return;
       if (ends) turnEnded = true;
-      if (ev.type === 'done') ev = { ...ev, taskId: taskId ?? null, tasks: chat.tasks };
+      // The app shows who is waiting for an answer from this, so it is sent
+      // with every ending, null included.
+      if (ev.type === 'done' || ev.type === 'stopped' || ev.type === 'error') ev = { ...ev, pendingTeam: pausedNow() ?? null };
+      if (ev.type === 'done') ev = { ...ev, taskId: taskId ?? null, tasks: this.chatManager.get(chatId)?.tasks ?? chat.tasks };
       // Say which thread an event belongs to, so the app can keep a thread's
       // run apart from a main-conversation run going on at the same time.
       if (threadId) ev = { ...ev, threadId };
@@ -6872,8 +6904,8 @@ Example: /model gpt-4.1 write a Python script`;
     // Automation chats never resolve suggestions: an unattended brief starting
     // with "yes"/"no" must not be consumed as a suggestion reply.
     // Threads do not count as tasks here, and never answer the suggestion.
-    const hasPlainTasks = !!chat.tasks?.some(t => !isThreadTask(t));
-    if (!hasPlainTasks && !threadId && chat.pendingSkillSuggestion && !isSlashTurn && !pendingTeam && chat.kind !== 'automation') {
+    const plainTasks = hasPlainTasks(chat);
+    if (!plainTasks && !threadId && chat.pendingSkillSuggestion && !isSlashTurn && !pendingTeam && chat.kind !== 'automation') {
       const s = chat.pendingSkillSuggestion;
       const reply = userText.trim().toLowerCase();
       const renameMatch = reply.match(/^rename\s+([a-z][a-z0-9-]{2,38})$/);
@@ -6942,12 +6974,19 @@ Example: /model gpt-4.1 write a Python script`;
       sink({ type: 'queued', chatId, position: this.chatSemaphore.queueLength + 1 });
     }
     await this.chatSemaphore.acquire();
+    let held = true;
+    const release = () => {
+      if (!held) return;
+      held = false;
+      this.chatSemaphore.release();
+      if (this.chatAborts.get(abortKey) === abortController) this.chatAborts.delete(abortKey);
+    };
+    if (turnTask) turnTask.release = release;
 
     if (abortController.signal.aborted) {
       // Stopped while queued: nothing has run and no user message is persisted
       // yet, so just hand the prompt back for the input box.
-      this.chatSemaphore.release();
-      if (this.chatAborts.get(abortKey) === abortController) this.chatAborts.delete(abortKey);
+      release();
       sink({ type: 'stopped', chatId, userMessageId: '', text: userText });
       return { response: '', chatId };
     }
@@ -6977,7 +7016,7 @@ Example: /model gpt-4.1 write a Python script`;
         }
       } catch { /* use default */ }
     } else if (!chat.botChat) {
-      this.chatSemaphore.release();
+      release();
       const msg = `Workspace not found: ${chat.workspaceName}`;
       sink({ type: 'error', chatId, message: msg });
       throw new Error(msg);
@@ -7000,7 +7039,7 @@ Example: /model gpt-4.1 write a Python script`;
     } catch (err) {
       // getModelConfig throws when a model's apiKeyRef references a missing key
       // or an apiType mismatch — surface that as a chat error rather than leaking the semaphore.
-      this.chatSemaphore.release();
+      release();
       const msg = (err as Error).message;
       sink({ type: 'error', chatId, message: msg });
       throw err;
@@ -7019,16 +7058,23 @@ Example: /model gpt-4.1 write a Python script`;
     // Snapshot before appending the new user message; retry bootstraps use the same view.
     const memoryEpoch = this.memoryEpoch ?? 0;
     // Anchors are re-read below, so the rewound sessions are picked up.
+    // The rewind covers every conversation of the chat, so a turn that starts
+    // while another one's is under way waits for it too.
+    const rewinds = (this.chatRewinds ??= new Map());
+    while (rewinds.has(chatId)) await rewinds.get(chatId)!.catch(() => { /* reported by the turn that ran it */ });
     if (chat.pendingRewind) {
+      const rewind = this.applyPendingRewind(chat, workingDir);
+      rewinds.set(chatId, rewind);
       try {
-        await this.applyPendingRewind(chat, workingDir);
+        await rewind;
       } catch (err) {
         // Nothing below runs, so give back the slot and the abort handle here.
-        this.chatSemaphore.release();
-        if (this.chatAborts.get(abortKey) === abortController) this.chatAborts.delete(abortKey);
+        release();
         const msg = `Could not rewind the agent after undo: ${(err as Error).message}`;
         sink({ type: 'error', chatId, message: msg });
         throw err;
+      } finally {
+        rewinds.delete(chatId);
       }
     }
     const contextChat = chatTaskContext(chat, taskId);
@@ -7165,15 +7211,17 @@ Example: /model gpt-4.1 write a Python script`;
     const diffRecorder = new WriteDiffRecorder(workingDir, defaultGitRunner, priorBlobs(afterUser.messages));
     const editPaths = new PendingEditPaths();
     /** A stopped turn before this one left its ledger on the chat; this turn
-     *  owns it now, so undoing this turn also takes back the stopped attempt. */
-    const strayTurnFiles = afterUser.strayTurnFiles ?? [];
+     *  owns it now, so undoing this turn also takes back the stopped attempt.
+     *  Taken off the chat in the same step: a turn running beside this one in
+     *  another conversation must not claim it too, or clear a newer one. */
+    const strayTurnFiles = this.chatManager.get(chatId)?.strayTurnFiles ?? [];
+    if (strayTurnFiles.length) this.chatManager.setStrayTurnFiles?.(chatId, null);
     const turnLedger = () => mergeTurnFiles(strayTurnFiles, diffRecorder.turnFiles());
     /** Writes the ledger onto the user message (finished or failed turn).
      *  An empty list is saved too: it says "this turn wrote nothing", which a
      *  shared-checkout undo needs to tell apart from "not recorded". A ledger
      *  that may have missed writes is not saved at all. */
     const saveTurnLedger = async () => {
-      if (strayTurnFiles.length) this.chatManager.setStrayTurnFiles?.(chatId, null);
       if (!diffRecorder.healthy || !writeTracker.healthy) return;
       const turnFiles = turnLedger();
       this.chatManager.updateMessage(chatId, userMessage.id, { turnFiles });
@@ -7183,7 +7231,8 @@ Example: /model gpt-4.1 write a Python script`;
     /** A stop drops the user message; park the ledger for the next turn. */
     const parkTurnLedger = async () => {
       await settleStatus();
-      this.chatManager.setStrayTurnFiles?.(chatId, turnLedger());
+      // Another conversation may have parked its own meanwhile: keep both.
+      this.chatManager.setStrayTurnFiles?.(chatId, mergeTurnFiles(this.chatManager.get(chatId)?.strayTurnFiles ?? [], turnLedger()));
     };
     let statusChain: Promise<void> = Promise.resolve();
     const onStatus = (update: any) => {
@@ -7218,6 +7267,7 @@ Example: /model gpt-4.1 write a Python script`;
             message: parsed.message ?? '',
             input: parsed.input,
             output: parsed.output,
+            ...toolCallFacts(parsed),
             ...(writes.length ? { writes } : {}),
             ...(writeDiffs.length ? { writeDiffs } : {}),
           });
@@ -7500,7 +7550,7 @@ Example: /model gpt-4.1 write a Python script`;
         // User-initiated stop: roll the prompt back so the client can restore
         // it into the input box. Don't append a "Stopped" assistant message
         // and don't fan out to other routes.
-        this.chatManager.removeMessage(chatId, userMessage.id);
+        this.takeBackPrompt(chatId, userMessage.id);
         const adoptedWorkspace = chat.botChat ? undefined : await this.adoptAgentCreatedWorktree(chatId);
         if (adoptedWorkspace) sink({ type: 'workspace_ready', chatId });
         sink({ type: 'stopped', chatId, userMessageId: userMessage.id, text: userText });
@@ -7738,7 +7788,7 @@ Example: /model gpt-4.1 write a Python script`;
           // a structured AskUserQuestion) must not get a skill suggestion
           // stacked on top — the user's "yes" would resolve the suggestion
           // instead of the agent's question. Trace/evolve still run.
-          suppressSuggestion: hasPlainTasks || !!threadId || unattended || !!surfacedChoices || !!agentUserQuestion,
+          suppressSuggestion: plainTasks || !!threadId || unattended || !!surfacedChoices || !!agentUserQuestion,
           notify: (text) => { sink({ type: 'info', chatId, message: text, skillNotice: true }); },
           setPending: (s) => { this.chatManager.setPendingSkillSuggestion(chatId, s); },
         });
@@ -7769,7 +7819,7 @@ Example: /model gpt-4.1 write a Python script`;
         await parkTurnLedger();
         // Same rollback as the abort branch above — agent runners surface
         // aborts as thrown errors, but we still want to restore the prompt.
-        this.chatManager.removeMessage(chatId, userMessage.id);
+        this.takeBackPrompt(chatId, userMessage.id);
         const adoptedWorkspace = chat.botChat ? undefined : await this.adoptAgentCreatedWorktree(chatId);
         if (adoptedWorkspace) sink({ type: 'workspace_ready', chatId });
         sink({ type: 'stopped', chatId, userMessageId: userMessage.id, text: userText });
@@ -7811,10 +7861,7 @@ Example: /model gpt-4.1 write a Python script`;
       } catch (err) {
         this.logger.warn(`[checkpoints] could not record the stray turn in ${chatId}: ${(err as Error).message}`);
       }
-      this.chatSemaphore.release();
-      if (this.chatAborts.get(abortKey) === abortController) {
-        this.chatAborts.delete(abortKey);
-      }
+      release();
     }
   }
 
@@ -8036,6 +8083,14 @@ Example: /model gpt-4.1 write a Python script`;
     const target = chat.messages.find(m => m.id === messageId);
     if (!target?.checkpoint) return 'This turn has no undo point.';
     if (target.checkpoint.undone) return 'This turn is already undone.';
+    // The undo point is a picture of the whole folder. Taken while another
+    // conversation was still working, it holds half of that turn's changes.
+    const start = chat.messages.indexOf(target);
+    const earlier = new Set(chat.messages.slice(0, start).map(m => m.id));
+    const prompts = this.promptOfReply(chat);
+    if (target.startedBesideStopped || chat.messages.slice(start).some(m => !m.undone && earlier.has(prompts.get(m.id)?.id ?? ''))) {
+      return 'Another conversation of this chat was still working when this turn started, so their file changes cannot be told apart. Undo from an earlier message to take both back.';
+    }
     const dir = this.resolveChatWorkingDir(chat);
     if (!(await commitExists(dir, target.checkpoint.before))) return 'The undo point for this turn is gone.';
     const head = await currentHead(dir);
@@ -8045,11 +8100,52 @@ Example: /model gpt-4.1 write a Python script`;
     return null;
   }
 
+  /**
+   * Removes a stopped turn's prompt, which goes back to the input box. What a
+   * team already said stays, so it is marked as answering nothing: otherwise
+   * it would pass for an answer to the prompt before.
+   */
+  private takeBackPrompt(chatId: string, messageId: string): void {
+    const chat = this.chatManager.get(chatId);
+    const at = chat?.messages.findIndex(m => m.id === messageId) ?? -1;
+    if (chat && at >= 0) {
+      const { taskId } = chat.messages[at];
+      const patches: Array<{ id: string; patch: Partial<ChatMessage> }> = [];
+      for (const m of chat.messages.slice(at + 1)) {
+        if (m.role !== 'user' && m.taskId === taskId) patches.push({ id: m.id, patch: { promptGone: true } });
+        else if (m.role === 'user' && m.taskId !== taskId && chat.executionMode === 'isolated-worktree') patches.push({ id: m.id, patch: { startedBesideStopped: true } });
+      }
+      if (patches.length) this.chatManager.updateMessages(chatId, patches);
+    }
+    this.chatManager.removeMessage(chatId, messageId);
+  }
+
+  /** The prompt each reply answers. Conversations of one chat run at the same
+   *  time, so the message before a reply is not always the one it answers. */
+  private promptOfReply(chat: Chat): Map<string, ChatMessage> {
+    const lastPrompt = new Map<string | undefined, ChatMessage>();
+    const prompts = new Map<string, ChatMessage>();
+    for (const m of chat.messages) {
+      if (m.role === 'user') lastPrompt.set(m.taskId, m);
+      else if (!m.promptGone && lastPrompt.has(m.taskId)) prompts.set(m.id, lastPrompt.get(m.taskId)!);
+    }
+    return prompts;
+  }
+
+  /** The live messages an undo from `messageId` takes back: the turns that
+   *  started there or later. A reply that only finished later stays. */
+  private messagesUndoneFrom(chat: Chat, messageId: string): ChatMessage[] {
+    const start = chat.messages.findIndex(m => m.id === messageId);
+    if (start < 0) return [];
+    const prompts = this.promptOfReply(chat);
+    const before = new Set(chat.messages.slice(0, start).map(m => m.id));
+    return chat.messages.slice(start).filter(m => !m.undone && !before.has(prompts.get(m.id)?.id ?? ''));
+  }
+
   /** Titles of other threads with live messages an undo from here takes back. */
   private undoneThreads(chat: Chat, messageId: string): { threads?: string[] } {
-    const start = chat.messages.findIndex(m => m.id === messageId);
-    const own = chat.messages[start]?.taskId;
-    const ids = new Set(chat.messages.slice(start).filter(m => !m.undone && m.taskId !== own).map(m => m.taskId));
+    const own = chat.messages.find(m => m.id === messageId)?.taskId;
+    const ids = new Set(this.messagesUndoneFrom(chat, messageId).filter(m => m.taskId !== own).map(m => m.taskId));
     const threads = (chat.tasks ?? []).filter(t => isThreadTask(t) && ids.has(t.id)).map(t => t.title);
     return threads.length ? { threads } : {};
   }
@@ -8093,12 +8189,13 @@ Example: /model gpt-4.1 write a Python script`;
       // Every message from here on leaves the agent's context. One write
       // for all of them: a long chat would otherwise be saved once per message.
       const marked = new Set(undone.map(m => m.id));
+      const leaving = new Set(this.messagesUndoneFrom(chat, messageId).map(m => m.id));
       const start = chat.messages.findIndex(m => m.id === messageId);
       const patches: Array<{ id: string; patch: Partial<ChatMessage> }> = [];
       for (const m of chat.messages.slice(start)) {
         const patch: Partial<ChatMessage> = {};
         if (marked.has(m.id)) patch.checkpoint = { ...m.checkpoint!, undone: { at, safety: result.safetyCommit } };
-        if (!m.undone) { patch.undone = true; patch.undoneAt = at; }
+        if (leaving.has(m.id)) { patch.undone = true; patch.undoneAt = at; }
         if (Object.keys(patch).length) patches.push({ id: m.id, patch });
       }
       this.chatManager.updateMessages(chatId, patches);
@@ -8168,11 +8265,12 @@ Example: /model gpt-4.1 write a Python script`;
     await applyFileRestore(plan.dir, plan.files, 'undo');
     const at = Date.now();
     const start = chat.messages.findIndex(m => m.id === messageId);
+    const leaving = new Set(this.messagesUndoneFrom(chat, messageId).map(m => m.id));
     const patches: Array<{ id: string; patch: Partial<ChatMessage> }> = [];
     for (const m of chat.messages.slice(start)) {
       const patch: Partial<ChatMessage> = {};
       if (m.id === messageId) patch.filesUndone = { at, files: plan.files };
-      if (!m.undone) { patch.undone = true; patch.undoneAt = at; }
+      if (leaving.has(m.id)) { patch.undone = true; patch.undoneAt = at; }
       if (Object.keys(patch).length) patches.push({ id: m.id, patch });
     }
     this.chatManager.updateMessages(chat.id, patches);

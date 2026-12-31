@@ -3,6 +3,9 @@ import { chatTurnKey } from '../../../packages/core/src/chat-tasks'
 import { C } from '../theme'
 import { useChats } from '../hooks/useChats'
 import type { Chat, ChatMessage } from '../types'
+import { AgentSignInCard } from './AgentSignInCard'
+import { FolderMissingCard } from './FolderMissingCard'
+import { groupMessages } from './teamGroup'
 import { Markdown } from './Markdown'
 import { ShimmerStatus } from './ShimmerStatus'
 import { TurnHeader } from './TurnHeader'
@@ -28,15 +31,17 @@ interface Props {
   statusLabel: string
   /** The agent + model a thread runs on, for the optimistic reply and the footer. */
   identity: { agent?: ChatMessage['agent']; model?: string }
+  workingDir?: string
+  /** The workspace now points at `dir`. */
+  onFolderChanged: (dir: string) => void
+  /** Who a bot's reply is from: a thread can bring in bots and teams. */
+  botIdentity: (message: ChatMessage, active: boolean) => { avatar: React.ReactNode; label: string }
   isGatewayRunning: boolean
   coreFailed: boolean
   /** The live tool line of a streaming reply; drawn by the chat so both columns match. */
   renderLiveActivity: (message: ChatMessage) => React.ReactNode
   /** This thread's pending permission request. */
   permissionCard?: React.ReactNode
-  /** The chat's quick questions, listed with the threads. */
-  quick: { count: number; last?: string; running: boolean }
-  onOpenQuick: () => void
   /** Scroll the main chat to the message this thread branched from. */
   onShowInChat: (messageId: string) => void
 }
@@ -55,8 +60,8 @@ const ANCHOR_FOLD_CHARS = 420
  * composer, so nothing typed here can land in the main chat by accident.
  */
 export const ThreadPanel: React.FC<Props> = ({
-  chat, view, onViewChange, runningThreads, statusLabel, identity,
-  isGatewayRunning, coreFailed, renderLiveActivity, permissionCard, quick, onOpenQuick, onShowInChat,
+  chat, view, onViewChange, runningThreads, statusLabel, identity, workingDir, onFolderChanged, botIdentity,
+  isGatewayRunning, coreFailed, renderLiveActivity, permissionCard, onShowInChat,
 }) => {
   const { state, sendMessage, createThread, renameThread, deleteThread, stopChat, removeQueuedMessage, resumeQueue, clearRestore } = useChats()
   const threads = useMemo(() => threadInfos(chat), [chat])
@@ -66,7 +71,8 @@ export const ThreadPanel: React.FC<Props> = ({
   const branch = useMemo(() => (view ? branchMessages(chat, view) : []), [chat, viewKey]) // eslint-disable-line react-hooks/exhaustive-deps
   const anchorId = view?.kind === 'draft' ? view.anchorMessageId : thread?.anchorMessageId
   const anchor = branch.find(m => m.id === anchorId)
-  const replies = branch.filter(m => m.id !== anchorId)
+  // As in the main chat, a team member shows up once it has its turn.
+  const replies = useMemo(() => groupMessages(branch.filter(m => m.id !== anchorId)).map(item => item.message), [branch, anchorId])
   const lastReply = replies[replies.length - 1]
   const running = !!threadId && runningThreads.has(threadId)
   // A thread has its own turn, queue and pause, kept under its own key.
@@ -97,7 +103,8 @@ export const ThreadPanel: React.FC<Props> = ({
   const restoreText = lane ? state.pendingRestores[lane] : undefined
   useEffect(() => {
     if (restoreText === undefined || !threadId) return
-    setInput(restoreText)
+    const typed = getDraft(draftKey).text
+    setInput(typed.trim() ? `${restoreText}\n\n${typed}` : restoreText)
     clearRestore(chat.id, threadId)
     inputRef.current?.focus()
   }, [restoreText]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -163,12 +170,18 @@ export const ThreadPanel: React.FC<Props> = ({
     }
   }
 
+  // The message that failed, sent again in this thread.
+  const rerun = (userMessageId: string) => {
+    const original = chat.messages.find(m => m.id === userMessageId)
+    if (!original || !threadId) return
+    sendMessage(chat.id, original.content, original.attachments, identity, { taskId: threadId })
+      .catch(err => setError((err as Error).message))
+  }
+
   if (!view) {
     return (
-      <SideChatList
+      <ThreadList
         threads={threads}
-        quick={quick}
-        onOpenQuick={onOpenQuick}
         runningThreads={runningThreads}
         onOpen={id => onViewChange({ kind: 'thread', threadId: id })}
       />
@@ -182,9 +195,21 @@ export const ThreadPanel: React.FC<Props> = ({
   const identityLabel = [identity.agent, identity.model].filter(Boolean).join(' · ')
 
   return (
-    <div style={styles.root} aria-label="Thread">
+    <div
+      style={styles.root}
+      aria-label="Thread"
+      // Focusable, so Esc after a click on plain text still lands in here.
+      tabIndex={-1}
+      onKeyDown={event => {
+        if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
+        // Esc in here is about this thread. Left alone, it would reach the
+        // chat's own handler and stop the main chat's turn.
+        event.preventDefault()
+        if (running || (queued.length > 0 && !queuePaused)) stopChat(chat.id, threadId)
+      }}
+    >
       <div style={panel.header}>
-        <SideChatBack onClick={() => onViewChange(null)} />
+        <BackToList onClick={() => onViewChange(null)} />
         <div style={styles.headerText}>
           {renaming !== null ? (
             <input
@@ -198,7 +223,7 @@ export const ThreadPanel: React.FC<Props> = ({
               onKeyDown={event => {
                 event.stopPropagation()
                 if (event.key === 'Enter') { event.preventDefault(); void saveName() }
-                if (event.key === 'Escape') setRenaming(null)
+                if (event.key === 'Escape') { event.preventDefault(); setRenaming(null) }
               }}
             />
           ) : (
@@ -234,6 +259,8 @@ export const ThreadPanel: React.FC<Props> = ({
 
       <div
         ref={bodyRef}
+        // Takes the focus of a click on its text, so the keys scroll it.
+        tabIndex={-1}
         style={styles.body}
         onScroll={event => {
           const el = event.currentTarget
@@ -266,7 +293,11 @@ export const ThreadPanel: React.FC<Props> = ({
         {replies.map(msg => {
           const isUser = msg.role === 'user'
           const isLast = msg === lastReply
-          const streaming = running && isLast && !isUser
+          const isBot = !isUser && !!msg.bot && !msg.builtinMember && !msg.teamFinal
+          // Several members of a team can be at work at once.
+          const streaming = running && !isUser && (isBot && msg.teamTurnId ? msg.botStatus === 'running' : isLast)
+          const bot = isBot ? botIdentity(msg, streaming) : undefined
+          const errorCard = !!msg.authRequired || !!msg.folderMissing
           const answerable = !isUser && isLast && !running
           return (
             <div
@@ -286,12 +317,35 @@ export const ThreadPanel: React.FC<Props> = ({
                     onToggle={() => {}}
                     turnComplete={!streaming}
                     messageHovered={hoveredId === msg.id}
+                    leftAvatar={bot?.avatar}
+                    leftLabel={bot && <strong>{bot.label}</strong>}
                   />
                   {streaming && renderLiveActivity(msg)}
-                  {(msg.content || msg.userQuestion?.question) && (
+                  {!errorCard && (msg.content || msg.userQuestion?.question) && (
                     <Markdown variant="assistant">{msg.content || msg.userQuestion!.question}</Markdown>
                   )}
+                  {msg.botFailureReason && msg.botFailureReason !== msg.content && <div role="alert" style={{ color: C.red }}>{msg.botFailureReason}</div>}
                 </div>
+              )}
+              {msg.folderMissing && !msg.authRequired && (
+                <FolderMissingCard
+                  workspaceName={chat.workspaceName}
+                  message={msg}
+                  messages={replies}
+                  busy={running || disabled}
+                  onRerun={rerun}
+                  onFolderChanged={onFolderChanged}
+                />
+              )}
+              {msg.authRequired && (
+                <AgentSignInCard
+                  chatId={chat.id}
+                  cwd={workingDir}
+                  message={msg}
+                  messages={replies}
+                  busy={running || disabled}
+                  onRerun={rerun}
+                />
               )}
               {answerable && msg.userQuestion && msg.userQuestion.options.length > 0 && (
                 <div style={styles.choices}>
@@ -368,13 +422,6 @@ export const ThreadPanel: React.FC<Props> = ({
             placeholder={composerPlaceholder({ coreFailed, isGatewayRunning, isSending: running, inThread: true })}
             onChange={event => setInput(event.target.value)}
             onKeyDown={event => {
-              if (event.key === 'Escape') {
-                // Esc here is about this thread. Left to bubble, it would
-                // reach the chat's own handler and stop the main chat's turn.
-                event.stopPropagation()
-                if (running || (queued.length > 0 && !queuePaused)) stopChat(chat.id, threadId)
-                return
-              }
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault()
                 void sendText(input, true)
@@ -406,22 +453,19 @@ export const ThreadPanel: React.FC<Props> = ({
   )
 }
 
-/** Back from one side chat to the list of them. */
-export const SideChatBack: React.FC<{ onClick: () => void }> = ({ onClick }) => (
-  <button style={panel.iconButton} onClick={onClick} title="All side chats" aria-label="All side chats">
+/** Back from one thread to the list of them. */
+const BackToList: React.FC<{ onClick: () => void }> = ({ onClick }) => (
+  <button style={panel.iconButton} onClick={onClick} title="All threads" aria-label="All threads">
     <span style={{ display: 'inline-flex', transform: 'rotate(180deg)' }}><UIIcon name="chevron" size={15} /></span>
   </button>
 )
 
-/** Everything asked beside the main chat: its threads, newest activity first,
- *  and the quick questions, which only read. */
-const SideChatList: React.FC<{
+/** The chat's threads, newest activity first. */
+const ThreadList: React.FC<{
   threads: ThreadInfo[]
   runningThreads: ReadonlySet<string>
   onOpen: (threadId: string) => void
-  quick: Props['quick']
-  onOpenQuick: () => void
-}> = ({ threads, runningThreads, onOpen, quick, onOpenQuick }) => {
+}> = ({ threads, runningThreads, onOpen }) => {
   const ordered = [...threads].sort((a, b) => (b.lastReplyAt ?? 0) - (a.lastReplyAt ?? 0))
   const row = (key: string, title: string, meta: string, running: boolean, onClick: () => void) => (
     <button key={key} style={styles.listRow} onClick={onClick}>
@@ -433,13 +477,12 @@ const SideChatList: React.FC<{
     </button>
   )
   return (
-    <div style={panel.page} aria-label="Side chats">
+    <div style={panel.page} aria-label="Threads">
       {ordered.map(thread => row(
         thread.id, thread.title,
         `${messagesLabel(thread.messageCount)}${thread.lastReply ? ` · ${thread.lastReply}` : ''}`,
         runningThreads.has(thread.id), () => onOpen(thread.id),
       ))}
-      {row('quick', 'Quick questions', quick.count ? `Read only · ${quick.last ?? messagesLabel(quick.count)}` : 'Read only · ask without changing any file', quick.running, onOpenQuick)}
       {ordered.length === 0 && (
         <div style={panel.empty}>
           Double-click a reply in the chat to start a thread about it. The main chat does not see what is said there.
@@ -450,14 +493,14 @@ const SideChatList: React.FC<{
 }
 
 const styles: Record<string, React.CSSProperties> = {
-  root: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: C.surface },
+  root: { outline: 'none', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: C.surface },
   headerText: { flex: 1, minWidth: 0 },
   titleInput: {
     width: '100%', boxSizing: 'border-box', height: 22, padding: '0 6px', borderRadius: 5,
     border: `1px solid ${C.accent}`, outline: 'none', background: C.surface2, color: C.fg,
     fontSize: 13, fontWeight: 600, fontFamily: 'inherit',
   },
-  body: { flex: 1, minHeight: 0, overflowY: 'auto', padding: '12px 14px 8px' },
+  body: { outline: 'none', flex: 1, minHeight: 0, overflowY: 'auto', padding: '12px 14px 8px' },
   anchorCard: {
     marginBottom: 14, paddingLeft: 10, borderLeft: `2px solid ${C.border2}`,
     color: C.fg2, fontSize: 13, lineHeight: 1.5, overflowWrap: 'anywhere',

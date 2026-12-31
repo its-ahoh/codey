@@ -17,7 +17,7 @@ import { applyEvent, clearAttention, summarize } from './tray-state'
 import { AGENT_BINARIES, createInstalledAgentsCache, detectInstalledAgents } from './agent-detect'
 import { runAgentUpdate, updatePlanFor } from './agent-update'
 import { AgentLoginRunner, loginCommandFor, readAuthStatus, type AuthStatus } from './agent-login'
-import { AGENT_AUTH, mainConversation } from '@codey/core'
+import { AGENT_AUTH, chatTurnKey, mainConversation, pausedTeamOf } from '@codey/core'
 import { availability, createLatestVersionsCache, fetchAllLatestVersions } from './agent-latest'
 import { SKILL_FILE, markCodeyBundledSkills, markSkillManagedBy, removeLegacyManagedSkills, resolveUserPath, samePath, scanClaudePluginSkills, scanSkillsDir, setSkillEnabled, uniqueSkills } from './skills'
 import { isKnownPlugin, listPlugins } from './plugins'
@@ -191,7 +191,8 @@ function handleBrowserLoginWait(event: BrowserLoginWaitEvent): void {
   // sendToChat uses the normal chat semaphore. If the original agent is still
   // finishing its "waiting for login" response, this continuation queues and
   // begins only after that turn has released the chat.
-  void gateway.sendToChat(event.chatId, continuation, () => { /* global listener mirrors events */ }).catch((error: any) => {
+  void gateway.sendToChat(event.chatId, continuation, () => { /* global listener mirrors events */ },
+    undefined, undefined, event.threadId ? { taskId: event.threadId } : undefined).catch((error: any) => {
     sendToRenderer('gateway-log', `[browser] login retry failed for chat ${event.chatId}: ${error?.message ?? error}`)
   })
 }
@@ -623,12 +624,15 @@ function maybePlayTurnSound(ev: any): boolean {
     const sound = decideTurnSound(ev, {
       enabled: turnSoundEnabled(),
       automation: chat?.kind === 'automation',
-      awaitingInput: !!chat?.pendingTeam,
+      awaitingInput: !!pausedTeamOf(chat, ev.threadId),
     })
-    const isDuplicate = soundTracker.alreadyNotified(ev.chatId)
-    soundTracker.observe(ev)
+    // A thread and the main chat end their turns separately, so each is
+    // tracked on its own.
+    const turn = chatTurnKey(ev.chatId, ev.threadId)
+    const isDuplicate = soundTracker.alreadyNotified(turn)
+    soundTracker.observe({ ...ev, chatId: turn })
     if (!sound || isDuplicate) return false
-    soundTracker.markNotified(ev.chatId)
+    soundTracker.markNotified(turn)
     playTurnSound(sound)
     return true
   } catch { return false /* never let a chime break event fan-out */ }
@@ -660,14 +664,15 @@ function maybeNotify(ev: any, chimed: boolean) {
     const focused = mainWindow?.isFocused() ?? false
     const chatTitle = inProcessGateway?.getChatManager().get(ev.chatId)?.title
     const decision = decideNotification(ev, { focused, enabled, chatTitle })
-    const isDuplicate = turnTracker.alreadyNotified(ev.chatId)
-    turnTracker.observe(ev)
+    const turn = chatTurnKey(ev.chatId, ev.threadId)
+    const isDuplicate = turnTracker.alreadyNotified(turn)
+    turnTracker.observe({ ...ev, chatId: turn })
     if (!decision || isDuplicate) return
-    turnTracker.markNotified(decision.chatId)
+    turnTracker.markNotified(turn)
 
     const openChat = () => {
       mainWindow?.show()
-      sendToRenderer('notify:openChat', { chatId: decision.chatId })
+      sendToRenderer('notify:openChat', { chatId: decision.chatId, threadId: ev.threadId })
     }
     const notif = new Notification({
       title: decision.title,
@@ -682,9 +687,9 @@ function maybeNotify(ev: any, chimed: boolean) {
         const label = decision.actions?.[index]?.label
         // Stale button (a new turn already started) or missing gateway:
         // fall back to focusing the chat instead of sending.
-        if (!label || !inProcessGateway || turnTracker.isInFlight(decision.chatId)) { openChat(); return }
+        if (!label || !inProcessGateway || turnTracker.isInFlight(turn)) { openChat(); return }
         const sink = () => { /* no-op: global chatEventListener mirrors to renderer */ }
-        void inProcessGateway.sendToChat(decision.chatId, label, sink).catch((err: any) => {
+        void inProcessGateway.sendToChat(decision.chatId, label, sink, undefined, undefined, ev.threadId ? { taskId: ev.threadId } : undefined).catch((err: any) => {
           sendToRenderer('gateway-log', `[notify] answer send failed: ${err?.message ?? err}`)
           openChat()
         })
@@ -1247,7 +1252,7 @@ async function bootInProcessCore() {
       sendToRenderer('chats:event', ev)
       const chimed = maybePlayTurnSound(ev)
       maybeNotify(ev, chimed)
-      trayState = applyEvent(trayState, ev)
+      trayState = applyEvent(trayState, ev, chatTurnKey(ev.chatId, ev.threadId))
       scheduleTrayRebuild()
     })
     inProcessGateway.setPairingEventListener((ev: any) => {

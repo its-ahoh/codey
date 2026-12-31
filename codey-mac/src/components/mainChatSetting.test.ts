@@ -19,8 +19,10 @@ describe('main chat setting', () => {
   it('means the agent default when the model is cleared', () => {
     const order = [{ agent: 'codex', model: 'gpt' }, { agent: 'codex', model: 'mini' }, { agent: 'pi', model: 'x' }]
     const next = withMainChat(order, { agent: 'codex' })
-    expect(next).toEqual([{ agent: 'codex' }, { agent: 'pi', model: 'x' }])
+    // The other codex step stays, and does not become the default.
+    expect(next).toEqual([{ agent: 'codex', model: 'default' }, { agent: 'codex', model: 'mini' }, { agent: 'pi', model: 'x' }])
     expect(mainChatOf(next)).toEqual({ agent: 'codex', model: undefined })
+    expect(withMainChat([{ agent: 'codex', model: 'gpt' }, { agent: 'pi' }], { agent: 'codex' })).toEqual([{ agent: 'codex' }, { agent: 'pi' }])
   })
 
   it('switches the main agent without losing a fallback or its model', () => {

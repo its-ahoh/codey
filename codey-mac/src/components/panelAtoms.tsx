@@ -17,7 +17,7 @@ export const panel: Record<string, React.CSSProperties> = {
   meta: { color: C.fg3, fontSize: 12, whiteSpace: 'nowrap', flexShrink: 0 },
   link: { border: 'none', background: 'transparent', padding: 0, color: C.accent, fontSize: 12, cursor: 'pointer', textAlign: 'left' },
   empty: { color: C.fg3, fontSize: 13, lineHeight: 1.5, padding: '12px 14px' },
-  // Page header of a side chat: back, title, actions.
+  // Page header: back, title, actions.
   header: { display: 'flex', alignItems: 'center', gap: 8, padding: '9px 14px 9px 8px', flexShrink: 0, borderBottom: `1px solid ${C.border}` },
   title: { color: C.fg, fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   subtitle: { color: C.fg3, fontSize: 12, marginTop: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },

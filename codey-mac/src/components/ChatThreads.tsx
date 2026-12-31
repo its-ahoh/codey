@@ -14,8 +14,10 @@ export const ThreadChips: React.FC<{
   threads: ThreadInfo[]
   /** Threads with a turn running right now. */
   running: ReadonlySet<string>
+  /** Threads that wait for the user to allow a tool. */
+  asking?: ReadonlySet<string>
   onOpen: (threadId: string) => void
-}> = ({ threads, running, onOpen }) => (
+}> = ({ threads, running, asking, onOpen }) => (
   <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 8, alignSelf: 'stretch' }}>
     {threads.map(thread => (
       <button
@@ -32,7 +34,7 @@ export const ThreadChips: React.FC<{
       >
         <span style={{ color: C.accent, display: 'inline-flex' }}><UIIcon name="thread" size={14} /></span>
         <span style={{ color: C.accent, fontWeight: 600, flexShrink: 0 }}>
-          {running.has(thread.id) ? 'Working…' : messagesLabel(thread.messageCount)}
+          {asking?.has(thread.id) ? 'Needs permission' : running.has(thread.id) ? 'Working…' : messagesLabel(thread.messageCount)}
         </span>
         <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           <span style={{ color: C.fg }}>{thread.title}</span>

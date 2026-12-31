@@ -13,7 +13,17 @@ interface ParsedStatus {
   message?: string;
   input?: Record<string, unknown>;
   output?: string;
+  callId?: string;
+  failed?: boolean;
   checklist?: ChecklistItem[];
+}
+
+/** Which call an event is about and whether it failed, when the agent said. */
+export function toolCallFacts(parsed: { callId?: string; failed?: boolean }): { callId?: string; failed?: true } {
+  return {
+    ...(parsed.callId ? { callId: parsed.callId } : {}),
+    ...(parsed.failed ? { failed: true as const } : {}),
+  };
 }
 
 export function chatStreamEventForStatus(
@@ -27,10 +37,10 @@ export function chatStreamEventForStatus(
   const message = parsed.message ?? '';
   switch (parsed.type) {
     case 'tool_start':
-      return { type: 'tool_start', chatId, tool: parsed.tool, message, input: parsed.input };
+      return { type: 'tool_start', chatId, tool: parsed.tool, message, input: parsed.input, ...toolCallFacts(parsed) };
     case 'tool_end':
       return {
-        type: 'tool_end', chatId, tool: parsed.tool, message, output: parsed.output,
+        type: 'tool_end', chatId, tool: parsed.tool, message, output: parsed.output, ...toolCallFacts(parsed),
         ...(writes?.length ? { writes } : {}),
         ...(writeDiffs?.length ? { writeDiffs } : {}),
       };

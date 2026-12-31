@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { applyEvent, clearAttention, summarize } from './tray-state'
+import { createTurnTracker } from './chat-notifications'
 
 const ev = (type: string, chatId: string, extra: Record<string, unknown> = {}) => ({ type, chatId, ...extra })
 
@@ -55,6 +56,33 @@ describe('applyEvent', () => {
   it('ignores events without a string chatId', () => {
     expect(applyEvent({}, { type: 'stream' } as any)).toEqual({})
   })
+})
+
+describe('a thread beside the main chat', () => {
+  it('keeps the chat running until both are finished, and lists it once', () => {
+    let s = applyEvent({}, ev('stream', 'c1'))
+    s = applyEvent(s, ev('stream', 'c1'), 'c1#t1')
+    expect(summarize(s)).toEqual({ header: '1 running', needsAttention: [], running: ['c1'] })
+    s = applyEvent(s, ev('done', 'c1'), 'c1#t1')
+    expect(summarize(s).running).toEqual(['c1'])
+    s = applyEvent(s, ev('done', 'c1'))
+    expect(summarize(s).header).toBe('Idle')
+  })
+  it('keeps a thread asking while the main chat works, until the chat is opened', () => {
+    let s = applyEvent({}, ev('done', 'c1', { userQuestion: { question: 'q', options: [] } }), 'c1#t1')
+    s = applyEvent(s, ev('stream', 'c1'))
+    expect(summarize(s).needsAttention).toEqual(['c1'])
+    expect(summarize(clearAttention(s, 'c1'))).toMatchObject({ needsAttention: [], running: ['c1'] })
+  })
+})
+
+it('does not take a question closed after a restart for a running turn', () => {
+  const closed = ev('bot_interaction', 'c1', { message: { botInteraction: { status: 'cancelled' } } })
+  expect(applyEvent({}, closed)).toEqual({})
+  expect(applyEvent({}, ev('bot_interaction', 'c1', { message: { botInteraction: { status: 'pending' } } })).c1.inFlight).toBe(true)
+  const tracker = createTurnTracker()
+  tracker.observe(closed)
+  expect(tracker.isInFlight('c1')).toBe(false)
 })
 
 describe('clearAttention', () => {

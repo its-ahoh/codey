@@ -20,6 +20,7 @@ import { FilePathCwd } from './FilePathLink'
 import { PairingModal } from './PairingModal'
 import { AttachmentPreview } from './AttachmentPreview'
 import { consumePendingPairing } from './pendingPairing'
+import { consumePendingThread, onThreadRequest } from './pendingThread'
 import { NowPanel } from './NowPanel'
 import { FilesPanel, changedFileCount } from './FilesPanel'
 import { QuickQuestionView } from './QuickQuestionView'
@@ -510,6 +511,8 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
   const viewedThreadId = threadView?.kind === 'thread' ? threadView.threadId : undefined
   const viewedThreadKey = viewedThreadId ? chatTurnKey(chatId, viewedThreadId) : undefined
   const threadFlight = viewedThreadKey ? state.inFlight[viewedThreadKey] : undefined
+  const askingThreadKey = threads.filter(t => state.pendingPermissions[chatTurnKey(chatId, t.id)]).map(t => t.id).join(' ')
+  const askingThreads = useMemo(() => new Set(askingThreadKey ? askingThreadKey.split(' ') : []), [askingThreadKey])
   const threadsByAnchor = useMemo(() => {
     const map = new Map<string, ThreadInfo[]>()
     for (const thread of threads) map.set(thread.anchorMessageId, [...(map.get(thread.anchorMessageId) ?? []), thread])
@@ -590,8 +593,6 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
   const slashMenuRef = useRef<HTMLDivElement>(null)
   const mentionMenuRef = useRef<HTMLDivElement>(null)
   const highlightRef = useRef<HTMLDivElement>(null)
-  // Side chats tab: the quick questions are open instead of a thread or the list.
-  const [quickOpen, setQuickOpen] = useState(false)
   const qqInputRef = useRef<HTMLTextAreaElement>(null)
   const { ask: askQuickQuestion, getThread: getQuickThread } = useQuickQuestion()
   const [uploadError, setUploadError] = useState<string | null>(null)
@@ -1080,14 +1081,16 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
     const handler = (e: KeyboardEvent) => {
       // Escape stops the running turn, and — once nothing is running — still
       // holds back anything queued behind it, so one press ends the whole run.
-      // An already-paused queue has nothing left to stop.
-      if (e.key === 'Escape' && (flight || (queuedMessages.length > 0 && !queuePaused))) stopChat(chatId)
+      // An already-paused queue has nothing left to stop. A press something
+      // else already used (closing a file, a menu, a thread) is not for us.
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && (flight || (queuedMessages.length > 0 && !queuePaused))) stopChat(chatId)
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
   }, [flight, chatId, queuedMessages.length, queuePaused])
-  // Refresh the task brief when a turn ends while the Now tab is open, so it
-  // reflects the finished work. Opening the tab alone misses this: a completed
+  // Refresh the task brief at both ends of a turn while the Now tab is open: at
+  // the start so it is about the new request, at the end so it reflects the
+  // finished work. Opening the tab alone misses this: a completed
   // assistant message keeps its send-time timestamp, so the staleness check
   // can't see the finished turn.
   // Key off the boolean (not `flight` itself, which churns every token).
@@ -1099,7 +1102,7 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
     prevTurnActiveRef.current = turnActive
     if (!toggled) return
     if (!turnActive) void refreshGit()
-    if (turnActive || !nowPageOpen || !statusPanelEnabled) return
+    if (!nowPageOpen || !statusPanelEnabled) return
     const sharedDigestIsCurrent = !turnActive
       && !!chat.taskBrief?.teamTurnId
       && chat.messages.some(message =>
@@ -1135,7 +1138,8 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
   const restoreText = state.pendingRestores[chatId]
   useEffect(() => {
     if (restoreText === undefined) return
-    setInput(restoreText)
+    // What was typed since goes below it rather than being replaced.
+    setInput(typed => typed.trim() ? `${restoreText}\n\n${typed}` : restoreText)
     clearRestore(chatId)
     requestAnimationFrame(() => {
       const ta = taRef.current
@@ -1235,7 +1239,7 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
   }), [chatId, workingDir, terminalDockedRight])
   // Now and Files both follow the selected turn.
   const turnPageOpen = resolvedRightPanelMode === 'now' || resolvedRightPanelMode === 'files'
-  const threadPanelOpen = resolvedRightPanelMode === 'side' && !quickOpen
+  const threadPanelOpen = resolvedRightPanelMode === 'threads'
   const toolCallTotal = chat.messages.reduce((n, m) => n + (m.toolCalls?.length ?? 0), 0)
   const changedFiles = useMemo(() => changedFileCount(chat, workingDir), [chatId, toolCallTotal, workingDir]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1597,8 +1601,7 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
   }
 
   const openQuickQuestion = (initial?: string) => {
-    changeRightPanelMode('side')
-    setQuickOpen(true)
+    changeRightPanelMode('quick')
     if (initial && initial.trim()) {
       void askQuickQuestion(chat.id, initial.trim())
     } else {
@@ -1867,11 +1870,20 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
   // no view, the panel lists the chat's threads.
   const openThread = (view: ThreadView | null) => {
     setThreadView(view)
-    setQuickOpen(false)
-    changeRightPanelMode('side')
+    changeRightPanelMode('threads')
   }
+  // A notification about a thread was clicked.
+  const openThreadRef = useRef(openThread)
+  openThreadRef.current = openThread
+  useEffect(() => {
+    const open = () => {
+      const threadId = consumePendingThread(chatId)
+      if (threadId) openThreadRef.current({ kind: 'thread', threadId })
+    }
+    open()
+    return onThreadRequest(open)
+  }, [chatId])
   const showInChat = (messageId: string) => {
-    setFollowLatest(false)
     messagesRef.current
       ?.querySelector(`[data-chat-navigation-id="${CSS.escape(messageId)}"]`)
       ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -1911,6 +1923,9 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
     setEditDraft(msg.content)
   }
   const saveEdit = async (msg: ChatMessage) => {
+    // The shortcut works while the button is off; closing the editor then would
+    // throw the edit away unsent.
+    if (!canResend) return
     const text = editDraft
     setEditingMsgId(null)
     await resendMessage(text, msg.attachments, msg.taskId)
@@ -2170,7 +2185,6 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
           <ChatFindBar
             containerRef={messagesRef}
             revision={findRevision}
-            onNavigate={() => setFollowLatest(false)}
           />
           {renderItems.map((item) => {
           const msg = item.message
@@ -2195,7 +2209,7 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
               onMouseLeave={() => setHoveredMsgId(id => (id === msg.id ? null : id))}
               onDoubleClick={isUser ? undefined : () => {
                 setSelectedTurnIdState(msg.id)
-                setFollowLatest(false)
+                setFollowLatest(msg.id === latestAssistantId)
                 // Double-clicking a reply opens the right panel on its thread:
                 // the one it already has, or a new one ready to type in. A
                 // reply that cannot branch (a team turn, one still streaming)
@@ -2355,7 +2369,7 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
                     />
                   )
                 })()}
-                {!isUser && msg.botFailureReason && <div role="alert" style={{ color: C.red }}>{msg.botFailureReason}</div>}
+                {!isUser && msg.botFailureReason && msg.botFailureReason !== msg.content && <div role="alert" style={{ color: C.red }}>{msg.botFailureReason}</div>}
                 {isUser && msg.attachments && msg.attachments.length > 0 && (
                   <div style={styles.attachmentsContainer}>
                     {msg.attachments.map(att => {
@@ -2601,6 +2615,7 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
                   <ThreadChips
                     threads={anchoredThreads}
                     running={runningThreads}
+                    asking={askingThreads}
                     onOpen={threadId => openThread({ kind: 'thread', threadId })}
                   />
                 </div>
@@ -2630,7 +2645,6 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
           containerRef={messagesRef}
           items={navigationItems}
           revision={findRevision}
-          onNavigate={() => setFollowLatest(false)}
         />
       </div>
 
@@ -2858,7 +2872,7 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
                   el.style.height = Math.min(el.scrollHeight, 120) + 'px'
                   if (highlightRef.current) highlightRef.current.style.height = el.style.height
                 }}
-                placeholder={composerPlaceholder({ coreFailed: !!coreFailed, isGatewayRunning, isSending: !!chatFlight })}
+                placeholder={composerPlaceholder({ coreFailed: !!coreFailed, isGatewayRunning, isSending })}
                 disabled={!isGatewayRunning || !!coreFailed}
                 rows={1}
                 style={composerHeight != null
@@ -3210,9 +3224,11 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
               chat={chat}
               workingDir={workingDir}
               selectedTurnId={selectedTurnId}
+              followLatest={followLatest}
+              onFollowLatest={() => setFollowLatest(true)}
               onReveal={(p) => apiService.revealInFolder(p)}
             />
-          ) : resolvedRightPanelMode !== 'side' ? (
+          ) : resolvedRightPanelMode !== 'threads' && resolvedRightPanelMode !== 'quick' ? (
             <NowPanel
               chat={chat}
               selectedTurnId={selectedTurnId}
@@ -3220,6 +3236,7 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
               onFollowLatest={() => setFollowLatest(true)}
               briefEnabled={statusPanelEnabled}
               briefLoading={taskBriefLoading}
+              running={turnActive}
               onShown={() => {
                 if (!statusPanelEnabled || turnActive || taskBriefLoading || !hasAssistantMsg || !isTaskBriefStale(chat)) return
                 setTaskBriefLoading(true)
@@ -3230,11 +3247,10 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
                 taRef.current?.focus()
               }}
             />
-          ) : quickOpen ? (
+          ) : resolvedRightPanelMode === 'quick' ? (
             <QuickQuestionView
               chatId={chat.id}
               inputRef={qqInputRef}
-              onBack={() => { setThreadView(null); setQuickOpen(false) }}
             />
           ) : (
             <ThreadPanel
@@ -3244,6 +3260,15 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
               runningThreads={runningThreads}
               statusLabel={statusLabelFor(threadFlight)}
               identity={threadIdentity}
+              workingDir={workingDir}
+              onFolderChanged={dir => { if (!chat.botChat) setWorkspaceDir(dir) }}
+              botIdentity={(msg, active) => {
+                const member = bots.find(w => w.name.toLowerCase() === msg.bot!.toLowerCase())
+                return {
+                  avatar: <BotAvatar name={msg.bot!} config={member?.config.avatar} state={botAvatarState(msg, active)} />,
+                  label: member?.config.displayName || msg.bot!,
+                }
+              }}
               isGatewayRunning={isGatewayRunning}
               coreFailed={!!coreFailed}
               renderLiveActivity={message => <LiveActivity toolCalls={message.toolCalls} />}
@@ -3254,12 +3279,6 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
                   onDeny={() => resolvePermission(chatId, false, viewedThreadId)}
                 />
               ) : undefined}
-              quick={{
-                count: quickThread.messages.length,
-                last: [...quickThread.messages].reverse().find(m => m.role === 'user')?.content,
-                running: quickThread.inFlight,
-              }}
-              onOpenQuick={() => openQuickQuestion()}
               onShowInChat={showInChat}
             />
           )
@@ -3269,7 +3288,8 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
               width={effectiveWidth}
               page={page}
               fileCount={changedFiles}
-              sideCount={threads.length + (quickThread.messages.length > 0 ? 1 : 0)}
+              threadCount={threads.length}
+              busy={{ threads: runningThreads.size > 0, quick: quickThread.inFlight }}
               chatId={chat.id}
               workingDir={workingDir}
               loginWait={browserLoginWait}

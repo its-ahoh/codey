@@ -52,6 +52,23 @@ export function mainConversation(chat: Chat): Chat {
   return threads.size ? { ...chat, messages: chat.messages.filter(m => !threads.has(m.taskId ?? '')) } : chat;
 }
 
+/** Whether the chat still has tasks of the older kind: topics inside the main
+ *  conversation rather than threads beside it. */
+export function hasPlainTasks(chat: Pick<Chat, 'tasks'>): boolean {
+  return !!chat.tasks?.some(task => !isThreadTask(task));
+}
+
+/**
+ * What a quick question is asked about: everything the main chat shows, older
+ * tasks included, but no thread. The rolling summary covers untagged messages
+ * only and counts them alone, so with older tasks around it is kept as
+ * background and marks nothing as already covered.
+ */
+export function quickQuestionContext(chat: Chat): Chat {
+  if (!hasPlainTasks(chat)) return chatTaskContext(chat);
+  return { ...mainConversation(chat), compaction: chat.compaction && { ...chat.compaction, summarizedUpTo: 0 } };
+}
+
 /** The thread a route points into, or undefined when it goes anywhere else. */
 export function threadOfRoute(chat: Chat, route: ChatTaskRoute | undefined): string | undefined {
   const taskId = route?.replyToMessageId
@@ -99,7 +116,7 @@ export function chatSessionScope(chat: Chat, taskId: string | undefined, working
  */
 export function chatUsesSessionScope(chat: Chat, taskId: string | undefined): boolean {
   if (chat.botChat || taskId) return true;
-  return !!chat.tasks?.some(task => !isThreadTask(task));
+  return hasPlainTasks(chat);
 }
 
 /**
@@ -141,4 +158,11 @@ export function turnKeyChatId(key: string): string {
 /** Whether `key` is a turn of `chatId`: its main conversation or any thread. */
 export function isTurnOfChat(key: string, chatId: string): boolean {
   return key === chatId || key.startsWith(`${chatId}#`);
+}
+
+/** The turn to show for a chat as a whole: its main conversation's, else a thread's. */
+export function chatFlight<T>(inFlight: Record<string, T>, chatId: string): T | undefined {
+  if (inFlight[chatId]) return inFlight[chatId];
+  for (const key of Object.keys(inFlight)) if (isTurnOfChat(key, chatId)) return inFlight[key];
+  return undefined;
 }

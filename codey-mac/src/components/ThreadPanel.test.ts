@@ -44,7 +44,8 @@ const render = (view: ThreadView | null, extra: Partial<React.ComponentProps<typ
   renderToStaticMarkup(React.createElement(ThreadPanel, {
     chat: of, view, onViewChange: () => {}, runningThreads: new Set<string>(), statusLabel: '',
     identity: { agent: 'claude-code', model: 'small' }, isGatewayRunning: true, coreFailed: false,
-    renderLiveActivity: () => null, onShowInChat: () => {}, quick: { count: 0, running: false }, onOpenQuick: () => {}, ...extra,
+    renderLiveActivity: () => null, onShowInChat: () => {},
+    onFolderChanged: () => {}, botIdentity: message => ({ avatar: null, label: message.bot!.toUpperCase() }), ...extra,
   }))
 
 describe('ThreadPanel', () => {
@@ -73,11 +74,8 @@ describe('ThreadPanel', () => {
     expect(html).toContain('Why a queue?')
     expect(html).toContain('2 messages · Because order matters')
     expect(render(null, {}, { ...chat, tasks: undefined })).toContain('Double-click a reply')
-  })
-
-  it('lists the quick questions beside the threads', () => {
-    expect(render(null)).toContain('Read only · ask without changing any file')
-    expect(render(null, { quick: { count: 2, last: 'What does this do?', running: false } })).toContain('Read only · What does this do?')
+    // Quick questions have a tab of their own.
+    expect(html).not.toContain('Quick questions')
   })
 
   it('offers Stop only while this thread is the one working', () => {
@@ -115,6 +113,21 @@ describe('ThreadPanel', () => {
   it('shows a permission request under the thread\'s last reply', () => {
     const html = render({ kind: 'thread', threadId: 't1' }, { permissionCard: React.createElement('div', null, 'ALLOW TOOLS?') })
     expect(html).toContain('ALLOW TOOLS?')
+  })
+
+  it('says who answered in a team, hides members without a turn, and shows why one failed', () => {
+    const member = (bot: string, botStatus: ChatMessage['botStatus'], content: string, extra: Partial<ChatMessage> = {}) =>
+      msg(bot, 'assistant', content, 't1', { teamTurnId: 'tt', teamName: 'duo', bot, botStatus, ...extra })
+    const team = { ...chat, messages: [...chat.messages, member('alice', 'done', 'Mine is done'), member('ben', 'pending', ''), member('carl', 'failed', '', { botFailureReason: 'NO KEY' })] }
+    const html = render({ kind: 'thread', threadId: 't1' }, {}, team)
+    expect(html).toContain('ALICE')
+    expect(html).toContain('NO KEY')
+    expect(html).not.toContain('BEN')
+  })
+
+  it('offers the way out when the folder is gone', () => {
+    const broken = (extra: Partial<ChatMessage>) => render({ kind: 'thread', threadId: 't1' }, {}, { ...chat, messages: [...chat.messages, msg('e', 'assistant', 'RAW ERROR', 't1', { failed: true, ...extra })] })
+    expect(broken({ folderMissing: { workingDir: '/gone' } } as Partial<ChatMessage>)).toContain('Choose folder')
   })
 
   it('keeps a half-typed text when the panel is mounted again', () => {

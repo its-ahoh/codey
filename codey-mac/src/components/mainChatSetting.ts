@@ -1,3 +1,5 @@
+import { CLI_DEFAULT_MODEL } from './modelApiType'
+
 export interface FallbackStep { agent: string; model?: string }
 
 /**
@@ -9,7 +11,8 @@ export interface FallbackStep { agent: string; model?: string }
 export function mainChatOf(order: FallbackStep[]): FallbackStep | undefined {
   const first = order[0]
   if (!first) return undefined
-  return { agent: first.agent, model: order.find(step => step.agent === first.agent && !!step.model)?.model }
+  const model = order.find(step => step.agent === first.agent && !!step.model)?.model
+  return { agent: first.agent, model: model === CLI_DEFAULT_MODEL ? undefined : model }
 }
 
 /**
@@ -30,9 +33,12 @@ export function switchMainAgent(order: FallbackStep[], agent: string, model?: st
  * chain, minus any row that would now repeat row 1.
  */
 export function withMainChat(order: FallbackStep[], next: FallbackStep): FallbackStep[] {
-  const head: FallbackStep = next.model ? { agent: next.agent, model: next.model } : { agent: next.agent }
-  const rest = order.slice(1).filter(step => step.agent !== head.agent || (step.model ?? '') !== (head.model ?? ''))
   // Clearing the model means "the agent's own default". A later row pinning a
-  // model for the same agent would quietly become the default instead.
-  return [head, ...(head.model ? rest : rest.filter(step => step.agent !== head.agent || !step.model))]
+  // model for the same agent would quietly become the default instead, so then
+  // the choice is written out, as the fallback list does.
+  const pinnedLater = order.slice(1).some(step => step.agent === next.agent && !!step.model)
+  const model = next.model || (pinnedLater ? CLI_DEFAULT_MODEL : undefined)
+  const head: FallbackStep = model ? { agent: next.agent, model } : { agent: next.agent }
+  const rest = order.slice(1).filter(step => step.agent !== head.agent || (step.model ?? '') !== (head.model ?? ''))
+  return [head, ...rest]
 }

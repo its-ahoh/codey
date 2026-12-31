@@ -6,14 +6,11 @@ import { apiService } from '../services/api'
 import type { FileAttachment } from '../types'
 import { ACTIVITY_LABEL } from './agentActivity'
 import { ShimmerStatus } from './ShimmerStatus'
-import { SideChatBack } from './ThreadPanel'
 import { getDraft, setDraft as saveDraft } from './chatDrafts'
 import { panel } from './panelAtoms'
 
 interface Props {
   chatId: string
-  /** Back to the list of side chats. */
-  onBack: () => void
   /** Set by the parent so it can focus the composer when QQ mode is opened. */
   inputRef?: React.RefObject<HTMLTextAreaElement>
 }
@@ -55,7 +52,7 @@ const formatBytes = (n: number): string => {
 const MAX_SIZE = 10 * 1024 * 1024 // 10MB
 const MAX_ATTACHMENTS = 10
 
-export const QuickQuestionView: React.FC<Props> = ({ chatId, inputRef, onBack }) => {
+export const QuickQuestionView: React.FC<Props> = ({ chatId, inputRef }) => {
   const { getThread, ask, stop } = useQuickQuestion()
   const thread = getThread(chatId)
   // In the shared draft store, so typed text survives a look at another tab.
@@ -159,22 +156,29 @@ export const QuickQuestionView: React.FC<Props> = ({ chatId, inputRef, onBack })
     }
   }
 
+  // Esc in here is about the quick question. Left alone it would reach the
+  // chat's own handler and stop the main chat's turn.
+  const onEscape = (e: React.KeyboardEvent) => {
+    if (e.key !== 'Escape' || e.nativeEvent.isComposing) return
+    e.preventDefault()
+    if (thread.inFlight) void stop(chatId)
+  }
+
   return (
     <div
+      // Focusable, so Esc after a click on plain text still lands in here.
+      tabIndex={-1}
       style={qqStyles.root}
+      onKeyDown={onEscape}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      <div style={panel.header}>
-        <SideChatBack onClick={onBack} />
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={panel.title}>Quick questions</div>
-          <div style={panel.subtitle}>Read only · never changes the chat or its files</div>
-        </div>
+      <div style={{ ...panel.header, padding: '8px 14px' }}>
+        <div style={{ ...panel.subtitle, marginTop: 0 }}>Read only · never changes the chat or its files</div>
       </div>
-      <div ref={listRef} style={qqStyles.list}>
+      <div ref={listRef} tabIndex={-1} style={qqStyles.list}>
         {thread.messages.length === 0 && (
           <div style={qqStyles.empty}>Ask about this chat or its code. Nothing gets changed.</div>
         )}
@@ -286,8 +290,8 @@ export const QuickQuestionView: React.FC<Props> = ({ chatId, inputRef, onBack })
 }
 
 const qqStyles: Record<string, React.CSSProperties> = {
-  root: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: C.surface },
-  list: { flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 12, minHeight: 0, padding: '12px 14px 8px' },
+  root: { outline: 'none', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: C.surface },
+  list: { outline: 'none', flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 12, minHeight: 0, padding: '12px 14px 8px' },
   empty: { color: C.fg3, fontSize: 13, lineHeight: 1.5 },
   userMsg: { alignSelf: 'flex-end', maxWidth: '88%', background: C.userBg, borderRadius: 12, padding: '8px 12px' },
   userText: { color: C.onUser, fontSize: 13, lineHeight: 1.5, whiteSpace: 'pre-wrap' },

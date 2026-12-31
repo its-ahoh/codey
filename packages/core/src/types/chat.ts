@@ -33,6 +33,12 @@ export interface ToolCallEntry {
   message: string;
   input?: Record<string, unknown>;
   output?: string;
+  /** The agent's own id for the call, on both its start and its end, so two
+   *  calls of one tool running at once are told apart. Absent when the agent
+   *  gives none. */
+  callId?: string;
+  /** Set on a tool_end whose call did not succeed. */
+  failed?: boolean;
   /** Absolute paths a shell tool call wrote, sampled from the working tree.
    *  Only a shell `tool_end` carries this — a write that happens inside an
    *  interpreter is invisible in the command text itself. */
@@ -194,6 +200,12 @@ export interface ChatMessage {
   /** Which undo marked this message (that undo's `at`). Redo clears only
    *  its own messages; an older undo's turns inside the range stay undone. */
   undoneAt?: number;
+  /** On a reply: Stop took its prompt back, so it answers no message here. */
+  promptGone?: boolean;
+  /** On a prompt in a worktree chat: another conversation's turn, stopped
+   *  since, was at work when this one started. Its undo point holds half of
+   *  that turn's changes. */
+  startedBesideStopped?: boolean;
   /** Set when the agents' sessions were rewound past this undone message.
    *  Its undo is then final: it cannot be redone, and a later rewind must
    *  not count it again. */

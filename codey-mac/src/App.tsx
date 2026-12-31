@@ -18,6 +18,7 @@ import { UIIcon } from './components/UIIcons'
 import { AutomationsView } from './components/AutomationsView'
 import { ToolsView } from './components/ToolsView'
 import type { BrowserLoginWaitEvent } from './codey-api'
+import { branchMessages } from './components/threadModel'
 import type { WorkspaceDockTool } from './components/WorkspaceDock'
 import { unwrap } from './components/settingsAtoms'
 import {
@@ -123,11 +124,13 @@ const Shell: React.FC = () => {
   }, [browserLoginWait])
 
   const confirmExpiredLogin = async (event: BrowserLoginWaitEvent) => {
+    const chat = state.chats[event.chatId]
+    const lastMainPrompt = chat && [...branchMessages(chat, null)].reverse().find(m => m.role === 'user')
     await sendMessage(
       event.chatId,
       'I have finished signing in to the Codey Browser. Re-check the current page, retry the blocked website step, and continue the previous task.',
-      undefined, undefined, { taskId: [...(state.chats[event.chatId]?.messages ?? [])].reverse().find(m => m.role === 'user')?.taskId ?? null },
-    )
+      undefined, undefined, { taskId: event.threadId ?? lastMainPrompt?.taskId ?? null },
+    ).catch(() => { /* the chat or thread is gone: nothing left to continue */ })
     setBrowserLoginWait(current => current?.id === event.id ? null : current)
   }
 

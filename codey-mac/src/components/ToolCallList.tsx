@@ -5,12 +5,18 @@ import type { ToolCallEntry } from '../types'
 import { UIIcon } from './UIIcons'
 
 export type ToolCallRow =
-  | { kind: 'call'; id: string; tool?: string; input?: Record<string, unknown>; output?: string; done: boolean; message: string }
+  | { kind: 'call'; id: string; tool?: string; input?: Record<string, unknown>; output?: string; done: boolean; failed?: boolean; callId?: string; message: string }
   | { kind: 'info'; id: string; message: string }
 
+/** Chats saved before `failed` was recorded only say it in the message. */
+function isFailedCall(end: ToolCallEntry): boolean {
+  return end.failed ?? (end.message === `${end.tool}: failed` || end.message === `${end.tool} failed`)
+}
+
 /**
- * One row per call. A start and its end arrive as two entries with ids of
- * their own, so an end closes the oldest call of the same tool still open.
+ * One row per call. A start and its end arrive as two entries. They carry the
+ * agent's own call id when it gave one; without it an end closes the oldest
+ * call of the same tool still open.
  */
 export function toolCallRows(toolCalls: ToolCallEntry[]): ToolCallRow[] {
   const rows: ToolCallRow[] = []
@@ -22,21 +28,24 @@ export function toolCallRows(toolCalls: ToolCallEntry[]): ToolCallRow[] {
     }
     if (tc.type === 'tool_start') {
       const row = {
-        kind: 'call' as const, id: tc.id, tool: tc.tool, input: tc.input, done: false,
+        kind: 'call' as const, id: tc.id, tool: tc.tool, input: tc.input, done: false, callId: tc.callId,
         message: tc.tool && tc.input ? formatHeadline(tc.tool, tc.input) || tc.message : tc.message,
       }
       rows.push(row)
       open.push(row)
       continue
     }
-    const byId = open.findIndex(row => row.id === tc.id)
-    const at = byId >= 0 ? byId : open.findIndex(row => row.tool === tc.tool)
+    const at = tc.callId
+      ? open.findIndex(row => row.callId === tc.callId)
+      : open.findIndex(row => row.tool === tc.tool)
+    const failed = isFailedCall(tc)
     if (at < 0) {
-      rows.push({ kind: 'call', id: tc.id, tool: tc.tool, output: tc.output, done: true, message: tc.message })
+      rows.push({ kind: 'call', id: tc.id, tool: tc.tool, output: tc.output, done: true, failed, message: tc.message })
       continue
     }
     const [row] = open.splice(at, 1)
     row.done = true
+    row.failed = failed
     if (tc.output) row.output = tc.output
   }
   return rows
@@ -104,15 +113,17 @@ export const ToolCallList: React.FC<{ toolCalls: ToolCallEntry[]; emptyHint?: st
                   </span>
                   <span style={{ ...timelineStyles.callMsg, ...(r.done || settled ? null : { color: C.fg }) }}>{r.message || r.tool}</span>
                   {!r.done && !settled && <span style={timelineStyles.running} title="Running" aria-label="Running" />}
+                  {r.failed && <span style={timelineStyles.failed}>Failed</span>}
                 </>
               ) : (
                 <>
-                  <span style={r.done ? timelineStyles.iconDone : timelineStyles.iconRunning}>
+                  <span style={r.failed ? timelineStyles.iconFailed : r.done ? timelineStyles.iconDone : timelineStyles.iconRunning}>
                     <span style={{ ...timelineStyles.chevronIcon, transform: isOpen ? 'rotate(90deg)' : 'rotate(0deg)' }}>
                       <UIIcon name="disclosure" size={12} />
                     </span>
                   </span>
                   <span style={timelineStyles.callMsg}>{r.message || r.tool || '(tool)'}</span>
+                  {r.failed && <span style={timelineStyles.failed}>Failed</span>}
                 </>
               )}
             </div>
@@ -159,6 +170,8 @@ const timelineStyles: Record<string, React.CSSProperties> = {
   callMsg: { color: C.fg2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   iconRunning: { color: C.accent, width: 12, height: 16, flexShrink: 0, display: 'inline-flex', alignItems: 'center' },
   iconDone: { color: C.green, width: 12, height: 16, flexShrink: 0, display: 'inline-flex', alignItems: 'center' },
+  iconFailed: { color: C.red, width: 12, height: 16, flexShrink: 0, display: 'inline-flex', alignItems: 'center' },
+  failed: { color: C.red, fontFamily: 'inherit', fontSize: 11, flexShrink: 0, marginLeft: 'auto' },
   iconInfo: { color: C.fg3, width: 12, flexShrink: 0 },
   detail: {
     marginLeft: 18, marginTop: 4, marginBottom: 6,

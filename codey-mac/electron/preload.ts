@@ -355,7 +355,7 @@ contextBridge.exposeInMainWorld('codey', {
     },
   },
   notify: {
-    onOpenChat: (handler: (msg: { chatId: string }) => void) => {
+    onOpenChat: (handler: (msg: { chatId: string; threadId?: string }) => void) => {
       const listener = (_e: Electron.IpcRendererEvent, msg: any) => handler(msg)
       ipcRenderer.on('notify:openChat', listener)
       return () => ipcRenderer.removeListener('notify:openChat', listener)

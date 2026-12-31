@@ -63,6 +63,21 @@ describe('WorkspaceManager parallel team config', () => {
     });
   });
 
+  it('reads a team from the library as it is now, not as it was at load', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-live-team-'));
+    const botsDir = path.join(root, 'bots');
+    seedBots(botsDir, ['a', 'b']);
+    const bots = new BotManager(botsDir);
+    await bots.loadBots();
+    let dispatch: 'roundtable' | 'auto' = 'roundtable';
+    const ws = new WorkspaceManager(bots, path.join(root, 'workspaces'), undefined, () => ({ Duo: { members: ['a', 'b'], dispatch } }));
+    expect(ws.getTeam('duo')!.dispatch).toBe('roundtable');
+    dispatch = 'auto';
+    expect(ws.getTeam('duo')!.dispatch).toBe('auto');
+    expect(ws.getTeamNames()).toEqual(['Duo']);
+    expect(ws.getTeam('gone')).toBeUndefined();
+  });
+
   it('preserves explicit parallel settings', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-parallel-'));
     const wsDir = path.join(root, 'workspaces');

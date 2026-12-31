@@ -577,6 +577,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({ isGatewayRunning }) =>
   // With no agent of their own, threads run on the main chat's agent.
   const threadAgent = threads.agent || mainChat?.agent
   const threadFollowsMain = !threads.agent || threads.agent === mainChat?.agent
+  // The model that agent runs on when none is picked: the first one its
+  // fallback steps name.
+  const threadDefault = threadAgent && mainChatOf([{ agent: threadAgent }, ...fallback.order])?.model
   const pickerRow: React.CSSProperties = {
     display: 'flex', alignItems: 'center', gap: 8,
     background: C.surface2, border: `1px solid ${C.border}`, borderRadius: 8,
@@ -659,7 +662,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({ isGatewayRunning }) =>
           onChange={e => void updateThreads({ agent: threads.agent, model: e.target.value })}
           style={{ ...selectStyle, flex: 1, minWidth: 0 }}
         >
-          <option value="">{threadFollowsMain ? 'Same as main chat' : CLI_DEFAULT_MODEL}</option>
+          <option value="">{threadFollowsMain ? 'Same as main chat' : threadDefault ? `(same as ${threadDefault})` : CLI_DEFAULT_MODEL}</option>
           {modelsFor(threadAgent).map(m => (
             <option key={m.model} value={m.model}>{m.model} [{m.apiType}]</option>
           ))}

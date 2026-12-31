@@ -298,8 +298,10 @@ export const FilesPanel: React.FC<{
   chat: Chat
   workingDir?: string
   selectedTurnId: string | null
+  followLatest: boolean
+  onFollowLatest: () => void
   onReveal: (absPath: string) => void
-}> = ({ chat, workingDir, selectedTurnId, onReveal }) => {
+}> = ({ chat, workingDir, selectedTurnId, followLatest, onFollowLatest, onReveal }) => {
   const changes = React.useMemo(() => extractChanges(chat), [chat])
   const reads = React.useMemo(() => extractReads(chat), [chat])
   const shellWrites = React.useMemo(() => extractShellWrites(chat, workingDir), [chat, workingDir])
@@ -344,17 +346,19 @@ export const FilesPanel: React.FC<{
         setFocusTick(t => t + 1)
       }
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    // At the document, so it is taken before the chat's own ⌘F at the window.
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
   }, [])
-  // Esc with search closed steps back from the open file to the tree.
+  // Esc with search closed steps back from the open file to the tree. Taken
+  // at the document, before the window handler of the chat reads it as "stop".
   React.useEffect(() => {
     if (!openPath || searchOpen) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.preventDefault(); setOpenPath(null) }
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) { e.preventDefault(); setOpenPath(null) }
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
   }, [openPath, searchOpen])
   React.useEffect(() => {
     if (!searchOpen) return
@@ -603,8 +607,11 @@ export const FilesPanel: React.FC<{
             onClick={() => setFilter('turn')}
             disabled={!selectedTurnId}
             title={selectedTurnId ? 'Show only this turn' : 'Select a turn to filter'}
-          >This turn</button>
+          >{followLatest ? 'This turn' : 'Selected turn'}</button>
         </div>
+        {!followLatest && filter === 'turn' && (
+          <button style={panel.link} onClick={onFollowLatest} title="Follow live updates">Back to latest</button>
+        )}
         <div style={fcStyles.summary}>
           {changedCount === 0
             ? 'No changes'
@@ -681,6 +688,12 @@ export const FilesPanel: React.FC<{
                   title="Reveal in Finder"
                 >⤴</button>
               )}
+              <button
+                style={fcStyles.iconBtn}
+                onClick={() => { void navigator.clipboard.writeText(openPath) }}
+                title="Copy path"
+                aria-label="Copy path"
+              >⧉</button>
             </div>
             <div style={fcStyles.changeBody}>
               {openIsImage ? (

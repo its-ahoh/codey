@@ -1,7 +1,8 @@
 import { SidebarFooter, SidebarAction, SidebarSearch, type SidebarCommonProps } from './SidebarNavigation'
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { useChats, chatFlight } from '../hooks/useChats'
+import { useChats, chatFlight, chatPermissions } from '../hooks/useChats'
+import { isTurnOfChat } from '../../../packages/core/src/chat-tasks'
 import { pollWhileVisible } from '../hooks/pollWhileVisible'
 import { apiService } from '../services/api'
 import type { Chat } from '../types'
@@ -352,13 +353,13 @@ export const ChatListPanel: React.FC<Props> = ({ onOpenSettings, onOpenAutomatio
     if (!wsMenu && !chatMenu) return
     const onClick = () => { setWsMenu(null); setChatMenu(null) }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { setWsMenu(null); setChatMenu(null) }
+      if (e.key === 'Escape') { e.preventDefault(); setWsMenu(null); setChatMenu(null) }
     }
     window.addEventListener('mousedown', onClick)
-    window.addEventListener('keydown', onKey)
+    document.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('mousedown', onClick)
-      window.removeEventListener('keydown', onKey)
+      document.removeEventListener('keydown', onKey)
     }
   }, [wsMenu, chatMenu])
 
@@ -441,7 +442,7 @@ export const ChatListPanel: React.FC<Props> = ({ onOpenSettings, onOpenAutomatio
             0,
           )
           const attentionCount = groups[ws].reduce(
-            (count, chat) => count + (state.pendingPermissions[chat.id] ? 1 : 0),
+            (count, chat) => count + (chatPermissions(state.pendingPermissions, chat.id) ? 1 : 0),
             0,
           )
           return (
@@ -489,7 +490,7 @@ export const ChatListPanel: React.FC<Props> = ({ onOpenSettings, onOpenAutomatio
                     onBlur={commitRenameWs}
                     onKeyDown={e => {
                       if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-                      else if (e.key === 'Escape') { setRenamingWs(null) }
+                      else if (e.key === 'Escape') { e.preventDefault(); setRenamingWs(null) }
                     }}
                     style={styles.renameInput}
                   />
@@ -617,6 +618,7 @@ export const ChatListPanel: React.FC<Props> = ({ onOpenSettings, onOpenAutomatio
                           if (e.key === 'Enter') {
                             (e.target as HTMLInputElement).blur()
                           } else if (e.key === 'Escape') {
+                            e.preventDefault()
                             setRenamingId(null)
                           }
                         }}
@@ -676,7 +678,8 @@ export const ChatListPanel: React.FC<Props> = ({ onOpenSettings, onOpenAutomatio
         <ChatHoverCard
           view={buildChatHoverCard(hoverCardChat, {
             activity: chatFlight(state.inFlight, hoverCard.chatId)?.agentStatus,
-            pendingPermissions: state.pendingPermissions[hoverCard.chatId],
+            pendingPermissions: chatPermissions(state.pendingPermissions, hoverCard.chatId),
+            runningTurns: Object.keys(state.inFlight).filter(key => isTurnOfChat(key, hoverCard.chatId)),
             unread: !!state.unreadChats[hoverCard.chatId],
             checkout: hoverCard.checkout,
           })}

@@ -18,6 +18,7 @@ export function ChatHeaderActions({ children, onDismiss }: {
     content.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus()
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
+      event.preventDefault()
       setOpen(false); dismiss.current(); trigger.current?.focus()
     }
     document.addEventListener('keydown', escape)

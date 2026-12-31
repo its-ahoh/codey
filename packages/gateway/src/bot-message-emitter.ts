@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import type { BlackboardSnapshot, ChatMessage, FileAttachment, ToolCallEntry, WriteDiff } from '@codey/core';
 import type { ChatStreamEvent } from './chat-runner';
+import { toolCallFacts } from './chat-status-events';
 
 type Sink = (e: ChatStreamEvent) => void;
 
@@ -105,18 +106,18 @@ export class BotMessageEmitter {
     this.sink({ type: 'thinking', chatId: this.chatId, token, step, messageId: buf.messageId });
   }
 
-  onTool(entry: { type: 'tool_start' | 'tool_end'; tool?: string; message?: string; input?: Record<string, unknown>; output?: string; writes?: string[]; writeDiffs?: WriteDiff[] }, bot?: string): void {
+  onTool(entry: { type: 'tool_start' | 'tool_end'; tool?: string; message?: string; input?: Record<string, unknown>; output?: string; callId?: string; failed?: boolean; writes?: string[]; writeDiffs?: WriteDiff[] }, bot?: string): void {
     const buf = this.target(bot);
     if (!buf) return;
     const tc: ToolCallEntry = {
-      id: this.newId(), type: entry.type, tool: entry.tool, message: entry.message ?? '', input: entry.input, output: entry.output,
+      id: this.newId(), type: entry.type, tool: entry.tool, message: entry.message ?? '', input: entry.input, output: entry.output, ...toolCallFacts(entry),
       ...(entry.writes?.length ? { writes: entry.writes } : {}),
       ...(entry.writeDiffs?.length ? { writeDiffs: entry.writeDiffs } : {}),
     };
     buf.toolCalls.push(tc);
-    if (entry.type === 'tool_start') this.sink({ type: 'tool_start', chatId: this.chatId, tool: entry.tool, message: entry.message ?? '', input: entry.input, messageId: buf.messageId, step: buf.step });
+    if (entry.type === 'tool_start') this.sink({ type: 'tool_start', chatId: this.chatId, tool: entry.tool, message: entry.message ?? '', input: entry.input, ...toolCallFacts(entry), messageId: buf.messageId, step: buf.step });
     else this.sink({
-      type: 'tool_end', chatId: this.chatId, tool: entry.tool, message: entry.message ?? '', output: entry.output, messageId: buf.messageId, step: buf.step,
+      type: 'tool_end', chatId: this.chatId, tool: entry.tool, message: entry.message ?? '', output: entry.output, ...toolCallFacts(entry), messageId: buf.messageId, step: buf.step,
       ...(entry.writes?.length ? { writes: entry.writes } : {}),
       ...(entry.writeDiffs?.length ? { writeDiffs: entry.writeDiffs } : {}),
     });

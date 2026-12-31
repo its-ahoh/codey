@@ -1,10 +1,11 @@
 import { SIDEBAR_MODE_KEY, readSidebarMode, nextChatForSidebar } from '../components/sidebarMode'
-import { resolveChatTask, chatTurnKey, isThreadTask, isTurnOfChat, turnKeyChatId } from '../../../packages/core/src/chat-tasks'
+import { resolveChatTask, chatFlight, chatThreadIds, chatTurnKey, isThreadTask, isTurnOfChat, turnKeyChatId } from '../../../packages/core/src/chat-tasks'
 import type { ChatTaskRoute } from '@codey/core'
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef } from 'react'
 import { apiService } from '../services/api'
 import type { Chat, ChatSelection, ChatMessage, ChecklistItem, ToolCallEntry, FileAttachment, TaskBrief, TeamRunSummary } from '../types'
 import type { BlackboardSnapshot } from '@codey/core'
+import { requestThread } from '../components/pendingThread'
 import type { ChatStreamEvent } from '../../../packages/gateway/src/chat-runner'
 import { activityForTool, type AgentActivity } from '../components/agentActivity'
 import type { UnreadKind } from '../components/notificationLogic'
@@ -81,9 +82,9 @@ type Action =
   | { type: 'toolCall'; threadId?: string; chatId: string; entry: ToolCallEntry; status: AgentActivity; messageId?: string }
   | { type: 'patchChecklist'; chatId: string; items: ChecklistItem[] }
   | { type: 'queued'; threadId?: string; chatId: string; position: number }
-  | { type: 'completeSend'; threadId?: string; memoryUsed?: ChatMessage['memoryUsed']; taskId?: string | null; tasks?: Chat['tasks']; bot?: string; botStatus?: ChatMessage['botStatus']; chatId: string; assistantMessageId: string; content: string; attachments?: ChatMessage['attachments']; thinking?: string; tokens?: number; durationSec?: number; agent?: ChatMessage['agent']; model?: string; title?: string; choices?: string[]; userQuestion?: ChatMessage['userQuestion']; fallback?: ChatMessage['fallback']; authRequired?: ChatMessage['authRequired']; folderMissing?: ChatMessage['folderMissing']; teamTurnId?: string }
-  | { type: 'errorSend'; threadId?: string; chatId: string; assistantMessageId: string; error: string }
-  | { type: 'stoppedSend'; threadId?: string; chatId: string; text: string }
+  | { type: 'completeSend'; pendingTeam?: Chat['pendingTeam'] | null; threadId?: string; memoryUsed?: ChatMessage['memoryUsed']; taskId?: string | null; tasks?: Chat['tasks']; bot?: string; botStatus?: ChatMessage['botStatus']; chatId: string; assistantMessageId: string; content: string; attachments?: ChatMessage['attachments']; thinking?: string; tokens?: number; durationSec?: number; agent?: ChatMessage['agent']; model?: string; title?: string; choices?: string[]; userQuestion?: ChatMessage['userQuestion']; fallback?: ChatMessage['fallback']; authRequired?: ChatMessage['authRequired']; folderMissing?: ChatMessage['folderMissing']; teamTurnId?: string }
+  | { type: 'errorSend'; pendingTeam?: Chat['pendingTeam'] | null; threadId?: string; chatId: string; assistantMessageId: string; error: string }
+  | { type: 'stoppedSend'; pendingTeam?: Chat['pendingTeam'] | null; threadId?: string; chatId: string; text: string }
   | { type: 'clearRestore'; threadId?: string; chatId: string }
   // Drop the in-flight entry only, leaving messages alone: used when the
   // gateway reports it has nothing running for this chat.
@@ -99,18 +100,43 @@ type Action =
   | { type: 'removeQueuedMessage'; threadId?: string; chatId: string; id: string }
   | { type: 'resumeQueue'; threadId?: string; chatId: string }
   | { type: 'botInteraction'; chatId: string; message: ChatMessage }
-  | { type: 'chatRedirect'; chat: Chat; target: Chat }
+  | { type: 'chatRedirect'; threadId?: string; chat: Chat; target: Chat }
   | { type: 'teamStart'; threadId?: string; taskId?: string; chatId: string; teamTurnId: string; teamName: string; mode: 'sequential' | 'graph' | 'auto' | 'roundtable'; bots?: Array<{ messageId: string; step: number; bot: string; agent?: ChatMessage['agent']; model?: string }> }
   | { type: 'botStart'; threadId?: string; taskId?: string; chatId: string; teamTurnId: string; messageId: string; step: number; bot: string; agent?: ChatMessage['agent']; model?: string; reason?: string }
   | { type: 'botEnd'; chatId: string; messageId: string; step: number; status: 'running' | 'done' | 'failed' | 'askedUser'; content?: string; failureReason?: string; nextUserAction?: ChatMessage['botNextUserAction']; agent?: ChatMessage['agent']; model?: string; fallback?: ChatMessage['fallback']; authRequired?: ChatMessage['authRequired'] }
   | { type: 'blackboardUpdate'; chatId: string; teamTurnId: string; messageId: string; blackboard: BlackboardSnapshot }
   | { type: 'teamEnd'; chatId: string; teamTurnId: string; summary: TeamRunSummary; taskBrief?: TaskBrief }
 
-/** The turn to show for a chat as a whole: its main conversation's, else a thread's. */
-export function chatFlight<T>(inFlight: Record<string, T>, chatId: string): T | undefined {
-  if (inFlight[chatId]) return inFlight[chatId]
-  for (const key of Object.keys(inFlight)) if (isTurnOfChat(key, chatId)) return inFlight[key]
-  return undefined
+export { chatFlight }
+
+/** The tools a chat waits for permission on, in any of its conversations. */
+export function chatPermissions(pending: Record<string, string[]>, chatId: string): string[] | undefined {
+  const tools = Object.entries(pending).filter(([key]) => isTurnOfChat(key, chatId)).flatMap(([, names]) => names)
+  return tools.length ? [...new Set(tools)] : undefined
+}
+
+/**
+ * A fresh server copy of a chat, plus the rows only this window has. The
+ * server saves a reply when its turn ends, so a turn still running lives here
+ * alone. Rows of a conversation that is not running are the server's to tell:
+ * a reply kept from there would show twice, once under each id.
+ */
+function withRunningRows(state: State, next: Chat): Chat {
+  const existing = state.chats[next.id]
+  if (!existing) return next
+  const startOf = new Map<string, number>()
+  for (const [lane, turn] of Object.entries(state.inFlight)) {
+    if (isTurnOfChat(lane, next.id)) startOf.set(lane, existing.messages.findIndex(m => m.id === turn.userMessageId))
+  }
+  if (!startOf.size) return next
+  const threads = chatThreadIds(existing)
+  const known = new Set(next.messages.map(m => m.id))
+  const localOnly = existing.messages.filter((m, i) => {
+    if (known.has(m.id)) return false
+    const start = startOf.get(chatTurnKey(next.id, m.taskId && threads.has(m.taskId) ? m.taskId : undefined))
+    return start !== undefined && (start >= 0 ? i >= start : !m.isComplete)
+  })
+  return localOnly.length ? { ...next, messages: [...next.messages, ...localOnly] } : next
 }
 
 /** A copy of `map` without any entry of this chat, threads included. */
@@ -154,6 +180,8 @@ export function shouldAdoptExternalTurn(
 ): boolean {
   if (hasPendingAssistant || adoptionInProgress) return false
   if (ev.type === 'info' && ev.skillNotice) return false
+  // A question marked answered or cancelled can be tidied up with no turn running.
+  if (ev.type === 'bot_interaction' && ev.message.botInteraction?.status !== 'pending') return false
   return EXTERNAL_TURN_EVENTS.has(ev.type)
 }
 
@@ -194,6 +222,16 @@ function unpauseQueue(paused: Record<string, true>, chatId: string): Record<stri
   return next
 }
 
+/** Record which team is waiting for an answer in one conversation once its turn
+ *  ends. `undefined` means the event did not say, so nothing changes. */
+function withPausedTeam(chat: Chat, threadId: string | undefined, pending: Chat['pendingTeam'] | null | undefined): Chat {
+  if (pending === undefined) return chat
+  if (threadId) {
+    return { ...chat, tasks: chat.tasks?.map(t => t.id === threadId ? { ...t, pendingTeam: pending ?? undefined } : t) }
+  }
+  return { ...chat, pendingTeam: pending ?? undefined }
+}
+
 export function reducer(state: State, action: Action): State {
   switch (action.type) {
     case 'loaded': {
@@ -207,12 +245,7 @@ export function reducer(state: State, action: Action): State {
         // that `completeSend` later looks up by id: the map matches nothing and
         // the finished reply is silently thrown away. Carry local-only messages
         // over for any chat with a turn in flight, same as `upsert` does.
-        const fl = chatFlight(state.inFlight, c.id)
-        const prev = fl ? state.chats[c.id] : undefined
-        if (!prev) { chats[c.id] = c; continue }
-        const serverIds = new Set(c.messages.map(m => m.id))
-        const localOnly = prev.messages.filter(m => !serverIds.has(m.id))
-        chats[c.id] = localOnly.length > 0 ? { ...c, messages: [...c.messages, ...localOnly] } : c
+        chats[c.id] = withRunningRows(state, c)
       }
       return { ...state, chats, order: sorted.map(c => c.id) }
     }
@@ -234,29 +267,22 @@ export function reducer(state: State, action: Action): State {
     case 'setWorkspaces':
       return { ...state, workspaces: action.workspaces }
     case 'chatRedirect': {
+      const lane = chatTurnKey(action.chat.id, action.threadId)
       const inFlight = { ...state.inFlight }
-      delete inFlight[action.chat.id]
+      delete inFlight[lane]
       const order = state.order.includes(action.target.id) ? state.order : [action.target.id, ...state.order]
       return {
         ...state, inFlight, order,
-        chats: { ...state.chats, [action.chat.id]: action.chat, [action.target.id]: action.target },
+        chats: { ...state.chats, [action.chat.id]: withRunningRows({ ...state, inFlight }, action.chat), [action.target.id]: action.target },
         selectedChatId: state.selectedChatId === action.chat.id ? action.target.id : state.selectedChatId,
-        pausedQueues: pauseQueue(state.pausedQueues, state.queuedMessages, action.chat.id),
+        pausedQueues: pauseQueue(state.pausedQueues, state.queuedMessages, lane),
       }
     }
     case 'upsert': {
       // A refresh may arrive while a queued prompt is starting, before the
       // gateway has persisted it. Shared IDs let us retain local-only rows
       // without replaying earlier prompts or completed replies.
-      const fl = chatFlight(state.inFlight, action.chat.id)
-      const existing = state.chats[action.chat.id]
-      let next = action.chat
-      if (fl && existing) {
-        const serverIds = new Set(next.messages.map(m => m.id))
-        const localOnly = existing.messages.filter(m => !serverIds.has(m.id))
-        if (localOnly.length) next = { ...next, messages: [...next.messages, ...localOnly] }
-      }
-      const chats = { ...state.chats, [action.chat.id]: next }
+      const chats = { ...state.chats, [action.chat.id]: withRunningRows(state, action.chat) }
       const order = state.order.includes(action.chat.id) ? state.order : [action.chat.id, ...state.order]
       return { ...state, chats, order: reorder(order, action.chat.id) }
     }
@@ -281,7 +307,8 @@ export function reducer(state: State, action: Action): State {
       const userMessageId = lastUser?.id ?? ''
       const adopted: Chat = {
         ...action.chat,
-        messages: [...action.chat.messages, assistantStub],
+        // Another conversation of this chat can be mid-reply in this window.
+        messages: [...withRunningRows(state, action.chat).messages, assistantStub],
         updatedAt: Date.now(),
       }
       const order = state.order.includes(action.chat.id) ? state.order : [action.chat.id, ...state.order]
@@ -694,7 +721,7 @@ export function reducer(state: State, action: Action): State {
         messages = messages.map(message => message.id === userId || message.id === action.assistantMessageId
           ? { ...message, taskId: action.taskId ?? undefined } : message)
       }
-      const updatedChat: Chat = { ...chat, messages, ...(action.tasks ? { tasks: action.tasks } : {}), updatedAt: Date.now() }
+      const updatedChat: Chat = withPausedTeam({ ...chat, messages, ...(action.tasks ? { tasks: action.tasks } : {}), updatedAt: Date.now() }, action.threadId, action.pendingTeam)
       if (action.title) updatedChat.title = action.title
       const inFlight = { ...state.inFlight }
       delete inFlight[chatTurnKey(action.chatId, action.threadId)]
@@ -727,7 +754,7 @@ export function reducer(state: State, action: Action): State {
       delete inFlight[lane]
       return {
         ...state,
-        chats: { ...state.chats, [chat.id]: { ...chat, messages, updatedAt: Date.now() } },
+        chats: { ...state.chats, [chat.id]: withPausedTeam({ ...chat, messages, updatedAt: Date.now() }, action.threadId, action.pendingTeam) },
         inFlight,
         // An interrupt means "stop", so anything queued behind this turn is
         // paused rather than fired the instant the turn clears. The prompts
@@ -768,7 +795,7 @@ export function reducer(state: State, action: Action): State {
       // Team startup removes the generic assistant stub. Keep terminal errors
       // visible even when there is no longer a message with that id.
       if (!messages.some(m => m.id === action.assistantMessageId)) {
-        messages.push({ id: action.assistantMessageId, role: 'assistant', content: action.error, timestamp: Date.now(), isComplete: true })
+        messages.push({ id: action.assistantMessageId, role: 'assistant', taskId: action.threadId, content: action.error, timestamp: Date.now(), isComplete: true })
       }
       const inFlight = { ...state.inFlight }
       delete inFlight[chatTurnKey(action.chatId, action.threadId)]
@@ -776,7 +803,7 @@ export function reducer(state: State, action: Action): State {
       if (state.selectedChatId !== action.chatId) unreadChats[action.chatId] = 'error'
       return {
         ...state,
-        chats: { ...state.chats, [chat.id]: { ...chat, messages, updatedAt: Date.now() } },
+        chats: { ...state.chats, [chat.id]: withPausedTeam({ ...chat, messages, updatedAt: Date.now() }, action.threadId, action.pendingTeam) },
         inFlight,
         unreadChats,
       }
@@ -858,6 +885,9 @@ export const ChatsProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   })
 
   const pendingAssistantId = useRef<Record<string, string>>({})
+  /** Replies of turns this window did not start: the gateway saved those under
+   *  ids of its own. */
+  const adoptedReplies = useRef(new Set<string>())
   const resolvingPermissions = useRef<Set<string>>(new Set())
   // Chats whose externally-initiated turn we are mid-adopting (chats.get in
   // flight). Prevents duplicate fetches and lets a fast terminal event cancel
@@ -894,9 +924,10 @@ export const ChatsProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     const off = apiService.chats.onEvent((ev: ChatStreamEvent) => {
       if (ev.type === 'chat_redirect') {
-        delete pendingAssistantId.current[ev.chatId]
-        adopting.current.delete(ev.chatId)
-        dispatch({ type: 'chatRedirect', chat: ev.chat, target: ev.target })
+        const lane = chatTurnKey(ev.chatId, ev.threadId)
+        delete pendingAssistantId.current[lane]
+        adopting.current.delete(lane)
+        dispatch({ type: 'chatRedirect', threadId: ev.threadId, chat: ev.chat, target: ev.target })
         return
       }
       // A thread's events carry its id; they drive that thread's own turn and
@@ -920,6 +951,7 @@ export const ChatsProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             if (!adopting.current.has(lane)) return
             const assistantMessageId = `asst-${Date.now()}-${Math.random()}`
             pendingAssistantId.current[lane] = assistantMessageId
+            adoptedReplies.current.add(assistantMessageId)
             dispatch({ type: 'adoptInFlight', chat, assistantMessageId, threadId })
           })
           .catch(() => { adopting.current.delete(lane) })
@@ -934,7 +966,7 @@ export const ChatsProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             type: 'toolCall',
             threadId,
             chatId: ev.chatId,
-            entry: { id: `tc-${Date.now()}-${Math.random()}`, type: 'tool_start', tool: ev.tool, message: ev.message, input: ev.input },
+            entry: { id: `tc-${Date.now()}-${Math.random()}`, type: 'tool_start', tool: ev.tool, message: ev.message, input: ev.input, callId: ev.callId },
             status: activityForTool(ev.tool),
             messageId: ev.messageId,
           })
@@ -945,7 +977,7 @@ export const ChatsProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             threadId,
             chatId: ev.chatId,
             entry: {
-              id: `tc-${Date.now()}-${Math.random()}`, type: 'tool_end', tool: ev.tool, message: ev.message, output: ev.output,
+              id: `tc-${Date.now()}-${Math.random()}`, type: 'tool_end', tool: ev.tool, message: ev.message, output: ev.output, callId: ev.callId, failed: ev.failed,
               ...(ev.writes?.length ? { writes: ev.writes } : {}),
               ...(ev.writeDiffs?.length ? { writeDiffs: ev.writeDiffs } : {}),
             },
@@ -1015,6 +1047,7 @@ export const ChatsProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (asstId) {
             dispatch({
               type: 'completeSend',
+              pendingTeam: ev.pendingTeam,
               threadId,
               taskId: ev.taskId,
               tasks: ev.tasks,
@@ -1043,6 +1076,13 @@ export const ChatsProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               teamTurnId: ev.teamTurnId,
             })
             delete pendingAssistantId.current[lane]
+            // Swap the made-up id for the saved one: a thread started from this
+            // reply, or an undo, names the message by it.
+            if (adoptedReplies.current.delete(asstId)) {
+              apiService.chats.get(ev.chatId)
+                .then(chat => dispatch({ type: 'upsert', chat }))
+                .catch(() => {})
+            }
           } else {
             // Channel-driven turn (no Mac-side placeholder). Re-fetch the chat
             // so the new user + assistant messages show up in the sidebar/view.
@@ -1054,7 +1094,7 @@ export const ChatsProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
         case 'stopped': {
           adopting.current.delete(lane)
-          dispatch({ type: 'stoppedSend', threadId, chatId: ev.chatId, text: ev.text })
+          dispatch({ type: 'stoppedSend', threadId, chatId: ev.chatId, text: ev.text, pendingTeam: ev.pendingTeam })
           delete pendingAssistantId.current[lane]
           break
         }
@@ -1062,7 +1102,7 @@ export const ChatsProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           adopting.current.delete(lane)
           const asstId = pendingAssistantId.current[lane]
           if (asstId) {
-            dispatch({ type: 'errorSend', threadId, chatId: ev.chatId, assistantMessageId: asstId, error: ev.message })
+            dispatch({ type: 'errorSend', threadId, chatId: ev.chatId, assistantMessageId: asstId, error: ev.message, pendingTeam: ev.pendingTeam })
             delete pendingAssistantId.current[lane]
           } else {
             apiService.chats.get(ev.chatId)
@@ -1082,7 +1122,8 @@ export const ChatsProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [])
 
   useEffect(() => {
-    const off = window.codey.notify.onOpenChat(({ chatId }) => {
+    const off = window.codey.notify.onOpenChat(({ chatId, threadId }) => {
+      if (threadId) requestThread(chatId, threadId)
       dispatch({ type: 'select', chatId })
     })
     return off
@@ -1203,6 +1244,10 @@ export const ChatsProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // a second pass firing the same head before `startSend` lands in state.
   const draining = useRef<Set<string>>(new Set())
   useEffect(() => {
+    // The turn is on its way: from here the running turn itself holds the queue.
+    // Waiting for the send call to return instead would hold it past the turn's
+    // end, and nothing would look at the queue again.
+    for (const lane of draining.current) if (state.inFlight[lane]) draining.current.delete(lane)
     // readyDeliveries walks the queues by their key: one per conversation.
     for (const { chatId: lane, message } of readyDeliveries(state.queuedMessages, state.inFlight, draining.current, state.pausedQueues)) {
       const chatId = turnKeyChatId(lane)

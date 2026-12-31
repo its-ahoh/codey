@@ -5,6 +5,7 @@ import * as path from 'path'
 import { randomBytes } from 'crypto'
 import { AsyncLocalStorage } from 'async_hooks'
 import type { BrowserController, BrowserLoginStatus } from './browser-controller'
+import { chatTurnKey } from '../../packages/core/src/chat-tasks'
 import { levelForCommand, type BrowserControlRequest } from './browser-control-permission'
 import type { ChromeCompanionBridge, ChromePageActionName } from './chrome-companion'
 
@@ -31,6 +32,8 @@ export interface BrowserAgentBridgeInfo {
 export interface BrowserLoginWaitEvent {
   id: string
   chatId: string
+  /** Set when the turn that waits runs in a thread of that chat. */
+  threadId?: string
   status: 'watching' | 'changed' | 'expired'
   startedAt: number
   expiresAt: number
@@ -84,6 +87,7 @@ export class BrowserAgentBridge {
   // async context so a route that creates a tab can open it on that profile's
   // jar without every route having to thread the name through.
   private readonly profileScope = new AsyncLocalStorage<{ name: string }>()
+  /** One per conversation: the main chat and a thread can both be waiting. */
   private loginWatches = new Map<string, LoginWatch>()
   private loginWatchSequence = 0
 
@@ -230,7 +234,7 @@ export class BrowserAgentBridge {
         if (!chatId) throw new Error('Login waiting is only available from a Codey chat')
         const current = this.controller.getState()
         this.onAgentOpen(current.url)
-        json(res, 200, await this.startLoginWait(chatId, Number(body.timeoutMs) || 300000))
+        json(res, 200, await this.startLoginWait(chatId, Number(body.timeoutMs) || 300000, typeof body.threadId === 'string' && body.threadId.trim() || undefined))
         return
       }
       if (req.method === 'GET' && route === '/downloads') {
@@ -493,20 +497,21 @@ export class BrowserAgentBridge {
     return await operation()
   }
 
-  private async startLoginWait(chatId: string, requestedTimeoutMs: number): Promise<BrowserLoginWaitEvent> {
+  private async startLoginWait(chatId: string, requestedTimeoutMs: number, threadId?: string): Promise<BrowserLoginWaitEvent> {
     const timeoutMs = Math.max(10000, Math.min(15 * 60 * 1000, Math.round(requestedTimeoutMs)))
     const baseline = await this.exclusive(() => this.controller.getLoginStatus())
     if (baseline.loggedInLikely && !baseline.authLikely) {
       throw new Error('The current page already appears to be signed in; retry the website step now')
     }
 
-    const existing = this.loginWatches.get(chatId)
+    const existing = this.loginWatches.get(chatTurnKey(chatId, threadId))
     if (existing?.timer) clearTimeout(existing.timer)
 
     const startedAt = Date.now()
     const event: BrowserLoginWaitEvent = {
       id: `login-${process.pid}-${++this.loginWatchSequence}`,
       chatId,
+      ...(threadId ? { threadId } : {}),
       status: 'watching',
       startedAt,
       expiresAt: startedAt + timeoutMs,
@@ -521,7 +526,7 @@ export class BrowserAgentBridge {
       stableChecks: 0,
       polling: false,
     }
-    this.loginWatches.set(chatId, watch)
+    this.loginWatches.set(watchKey(watch), watch)
     this.emitLoginWait(event)
     this.scheduleLoginPoll(watch)
     return event
@@ -537,7 +542,7 @@ export class BrowserAgentBridge {
   }
 
   private async pollLoginWait(watch: LoginWatch): Promise<void> {
-    if (this.loginWatches.get(watch.event.chatId) !== watch || watch.polling) return
+    if (this.loginWatches.get(watchKey(watch)) !== watch || watch.polling) return
     if (Date.now() >= watch.event.expiresAt) {
       this.finishLoginWait(watch, 'expired', watch.baseline, 'timeout')
       return
@@ -586,9 +591,9 @@ export class BrowserAgentBridge {
     page: BrowserLoginStatus,
     reason: string,
   ): void {
-    if (this.loginWatches.get(watch.event.chatId) !== watch) return
+    if (this.loginWatches.get(watchKey(watch)) !== watch) return
     if (watch.timer) clearTimeout(watch.timer)
-    this.loginWatches.delete(watch.event.chatId)
+    this.loginWatches.delete(watchKey(watch))
     this.emitLoginWait({
       ...watch.event,
       status,
@@ -602,6 +607,8 @@ export class BrowserAgentBridge {
     try { this.onLoginWait({ ...event }) } catch { /* observer errors must not stop the bridge */ }
   }
 }
+
+const watchKey = (watch: LoginWatch) => chatTurnKey(watch.event.chatId, watch.event.threadId)
 
 class BrowserControlDeniedError extends Error {
   constructor() {

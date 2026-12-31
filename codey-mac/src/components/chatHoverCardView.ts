@@ -1,4 +1,5 @@
 import type { Chat } from '../types'
+import { chatTurnKey } from '../../../packages/core/src/chat-tasks'
 import { ACTIVITY_LABEL, type AgentActivity } from './agentActivity'
 import { formatAgo, type StatusTone } from './taskHudView'
 import { formatTokens } from './turnHeaderModel'
@@ -26,6 +27,9 @@ export interface ChatHoverCardView {
 export interface HoverCardInput {
   /** Live activity from the chat store's inFlight entry; absent when idle. */
   activity?: AgentActivity
+  /** Keys of the turns running in this chat: its id for the main conversation,
+   *  `id#thread` for a thread. */
+  runningTurns?: string[]
   /** Tool names awaiting a permission decision. */
   pendingPermissions?: string[]
   unread?: boolean
@@ -56,7 +60,10 @@ function resolveStatus(chat: Chat, input: HoverCardInput): { label: string; tone
     const suffix = rest.length ? ` +${rest.length}` : ''
     return { label: `Needs permission — ${first}${suffix}`, tone: 'red' }
   }
-  if (chat.pendingTeam) return { label: 'Paused — waiting on your reply', tone: 'yellow' }
+  // Not while that conversation runs: what it waited for is what started it.
+  const runs = (threadId?: string) => !!input.runningTurns?.includes(chatTurnKey(chat.id, threadId))
+  const paused = (chat.pendingTeam && !runs()) || chat.tasks?.some(task => task.pendingTeam && !runs(task.id))
+  if (paused) return { label: 'Paused — waiting on your reply', tone: 'yellow' }
   if (input.activity) return { label: ACTIVITY_LABEL[input.activity], tone: 'accent' }
   if (input.unread) return { label: 'New reply', tone: 'green' }
   const status = chat.taskBrief?.state.status
