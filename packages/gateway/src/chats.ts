@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
-import { chatTaskContext, Chat, ChatCompaction, ChatMessage, ChatSelection, ChatRoute, ChannelKind, ChecklistItem, TaskBrief, ThinkingEffort } from '@codey/core';
+import { chatTaskContext, discussionChatId, isThreadTask, Chat, ChatCompaction, ChatMessage, ChatSelection, ChatRoute, ChannelKind, ChecklistItem, TaskBrief, ThinkingEffort } from '@codey/core';
 import { Logger } from './logger';
 
 const log = Logger.getInstance();
@@ -317,6 +317,86 @@ export class ChatManager {
     return chat;
   }
 
+  /**
+   * Start a thread: a side conversation branched from one message. It is a
+   * task with an anchor, so it gets a task's own transcript, CLI session and
+   * compaction, and `chatTaskContext` adds the chat up to the anchor.
+   */
+  createThread(chatId: string, anchorMessageId: string, title: string): { chat: Chat; threadId: string } {
+    const chat = this.requireChat(chatId);
+    if (chat.selection.type === 'team' || chat.botChat?.kind === 'group' || chat.pendingTeam || chat.kind === 'automation') {
+      throw new Error('Threads are currently supported in direct chats only.');
+    }
+    const anchor = chat.messages.find(m => m.id === anchorMessageId);
+    if (!anchor) throw new Error('The message this thread starts from no longer exists.');
+    if (isThreadTask(chat.tasks?.find(t => t.id === anchor.taskId))) {
+      throw new Error('A thread cannot be started from inside another thread.');
+    }
+    // What the thread starts with is exactly its parent's view up to the
+    // anchor, so a parent summary that ends at or before the anchor is the
+    // thread's summary too. Without it a thread off a long chat would
+    // re-summarize that whole history on its first message.
+    const parent = chatTaskContext(chat, anchor.taskId);
+    const inherited = parent.compaction && parent.compaction.summarizedUpTo <= parent.messages.indexOf(anchor) + 1
+      ? { ...parent.compaction }
+      : undefined;
+    const now = Date.now();
+    const threadId = randomUUID();
+    (chat.tasks ??= []).push({
+      id: threadId,
+      title: title.trim().slice(0, 120) || 'Thread',
+      anchorMessageId,
+      createdAt: now,
+      updatedAt: now,
+      ...(inherited ? { compaction: inherited } : {}),
+    });
+    chat.updatedAt = now;
+    this.persist(chat);
+    return { chat, threadId };
+  }
+
+  renameThread(chatId: string, threadId: string, title: string): Chat {
+    const chat = this.requireChat(chatId);
+    const thread = chat.tasks?.find(t => t.id === threadId);
+    if (!isThreadTask(thread)) throw new Error('Thread not found in this chat.');
+    title = title.trim();
+    if (!title || title.length > 120) throw new Error('Thread name must contain 1 to 120 characters.');
+    thread!.title = title;
+    this.persist(chat);
+    return chat;
+  }
+
+  /**
+   * Delete a thread with its messages and its CLI sessions. The main
+   * conversation never saw the thread, so nothing there changes.
+   */
+  deleteThread(chatId: string, threadId: string): Chat {
+    const chat = this.requireChat(chatId);
+    if (!isThreadTask(chat.tasks?.find(t => t.id === threadId))) throw new Error('Thread not found in this chat.');
+    const gone = new Set(chat.messages.filter(m => m.taskId === threadId).map(m => m.id));
+    chat.messages = chat.messages.filter(m => !gone.has(m.id));
+    // A team paused in the thread is stored on it, so it goes with it.
+    chat.tasks = chat.tasks!.filter(t => t.id !== threadId);
+    if (chat.tasks.length === 0) delete chat.tasks;
+    // Session scopes start with the task id (see `chatSessionScope`).
+    const ownsScope = (scopeKey?: string) => !!scopeKey && scopeKey.startsWith(`${JSON.stringify(threadId)},`, 1);
+    if (chat.sessionAnchors) {
+      chat.sessionAnchors = chat.sessionAnchors.filter(anchor => !ownsScope(anchor.scopeKey));
+      if (chat.sessionAnchors.length === 0) delete chat.sessionAnchors;
+    }
+    if (chat.sessionAnchor && ownsScope(chat.sessionAnchor.scopeKey)) delete chat.sessionAnchor;
+    if (chat.pendingRewind && gone.has(chat.pendingRewind.fromMessageId)) delete chat.pendingRewind;
+    // Task transcripts are named by position in `tasks`, which just shifted.
+    // They are rewritten on every use, so drop them all rather than leave
+    // one behind under another thread's name.
+    try { fs.rmSync(path.join(this.chatsDir(chat.workspaceName), `${chat.id}.tasks`), { recursive: true, force: true }); } catch { /* rebuilt on next use */ }
+    try { fs.rmSync(path.join(this.chatsDir(chat.workspaceName), discussionChatId(chat.id, threadId)), { recursive: true, force: true }); } catch { /* leftovers of a finished discussion */ }
+    chat.updatedAt = Date.now();
+    this.persist(chat);
+    this.rewriteTranscript(chat);
+    return chat;
+  }
+
   updateBotGroup(chatId: string, members: string[], active = false): Chat {
     const chat = this.requireChat(chatId);
     if (chat.botChat?.kind !== 'group') throw new Error('This conversation is not a Bot group.');
@@ -488,7 +568,9 @@ export class ChatManager {
     if (changed) this.persist(chat);
   }
 
-  /** Drop one agent's session, or every session when no agent is given. */
+  /** Drop one agent's session in one conversation, or every session when no
+   *  agent is given. No `scopeKey` is a scope of its own: the main conversation
+   *  of a chat without older tasks. A thread's session is not touched by it. */
   clearSessionAnchor(
     chatId: string,
     agent?: NonNullable<Chat['sessionAnchor']>['agent'],
@@ -501,11 +583,9 @@ export class ChatManager {
       delete chat.sessionAnchor;
       delete chat.sessionAnchors;
     } else {
-      const before = chat.sessionAnchors?.length ?? 0;
-      chat.sessionAnchors = chat.sessionAnchors?.filter(item => item.agent !== agent || (scopeKey !== undefined && item.scopeKey !== scopeKey));
-      if (chat.sessionAnchors?.length === 0) delete chat.sessionAnchors;
-      if (chat.sessionAnchor?.agent === agent && scopeKey === undefined) delete chat.sessionAnchor;
-      if (before === (chat.sessionAnchors?.length ?? 0) && chat.sessionAnchor) return;
+      chat.sessionAnchors = chat.sessionAnchors?.filter(item => item.agent !== agent || item.scopeKey !== scopeKey);
+      if (!chat.sessionAnchors?.length) delete chat.sessionAnchors;
+      if (chat.sessionAnchor?.agent === agent && chat.sessionAnchor.scopeKey === scopeKey) delete chat.sessionAnchor;
     }
     chat.updatedAt = Date.now();
     this.persist(chat);
@@ -719,13 +799,17 @@ export class ChatManager {
     this.persist(chat);
   }
 
-  /** Set or clear pendingTeam state for a chat. Pass null to clear. */
-  setPendingTeam(chatId: string, pending: NonNullable<Chat['pendingTeam']> | null): Chat {
+  /** Set or clear the paused team of a chat's main conversation, or of one
+   *  thread. Pass null to clear. */
+  setPendingTeam(chatId: string, pending: NonNullable<Chat['pendingTeam']> | null, threadId?: string): Chat {
     this.ensureLoaded();
     const chat = this.cache.get(chatId);
     if (!chat) throw new Error(`Chat not found: ${chatId}`);
-    if (pending) chat.pendingTeam = pending;
-    else delete chat.pendingTeam;
+    const thread = threadId ? chat.tasks?.find(t => t.id === threadId) : undefined;
+    if (threadId && !isThreadTask(thread)) throw new Error('Thread not found in this chat.');
+    const owner = thread ?? chat;
+    if (pending) owner.pendingTeam = pending;
+    else delete owner.pendingTeam;
     chat.updatedAt = Date.now();
     this.persist(chat);
     return chat;

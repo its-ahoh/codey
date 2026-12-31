@@ -3,6 +3,12 @@ import * as path from 'path';
 
 const fsp = fs.promises;
 
+/** The id a conversation's discussion files are kept under. A thread's live
+ *  inside its chat's folder, so deleting the chat takes them along. */
+export function discussionChatId(chatId: string, threadId?: string): string {
+  return threadId ? path.join(chatId, 'threads', threadId) : chatId;
+}
+
 export function discussionDir(workspacesRoot: string, workspace: string, chatId: string): string {
   return path.join(workspacesRoot, workspace, 'chats', chatId, 'discussion');
 }

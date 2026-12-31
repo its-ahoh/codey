@@ -49,6 +49,11 @@ describe('chatStreamEventForStatus writes', () => {
       .toEqual({ type: 'tool_end', chatId: 'c1', tool: 'Bash', message: 'ran', output: undefined, writes: ['/repo/a.ts'] });
   });
 
+  it('keeps the call id and a failure', () => {
+    expect(chatStreamEventForStatus('c1', { type: 'tool_start', tool: 'Bash', callId: 'A' })).toMatchObject({ callId: 'A' });
+    expect(chatStreamEventForStatus('c1', { type: 'tool_end', tool: 'Bash', callId: 'A', failed: true })).toMatchObject({ callId: 'A', failed: true });
+  });
+
   it('omits the field when nothing was sampled', () => {
     const ev = chatStreamEventForStatus('c1', { type: 'tool_end', tool: 'Bash', message: 'ran' }, []);
     expect(ev && 'writes' in ev).toBe(false);

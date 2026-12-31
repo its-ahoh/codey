@@ -78,7 +78,6 @@ interface Props {
   containerRef: React.RefObject<HTMLDivElement>
   items: ChatNavigationItem[]
   revision: string
-  onNavigate?: () => void
 }
 
 const RAIL_WIDTH = 22
@@ -106,7 +105,7 @@ export const tickWidthFor = (distance: number | null): number =>
 
 /** A compact message map for long transcripts. The native scrollbar still
  * handles free scrolling; these markers provide semantic, message-level jumps. */
-export const ChatMessageNavigator: React.FC<Props> = ({ containerRef, items, revision, onNavigate }) => {
+export const ChatMessageNavigator: React.FC<Props> = ({ containerRef, items, revision }) => {
   const railRef = useRef<HTMLElement>(null)
   const [activeId, setActiveId] = useState<string | null>(() => items.at(-1)?.id ?? null)
   const [pointerY, setPointerY] = useState<number | null>(null)
@@ -180,7 +179,6 @@ export const ChatMessageNavigator: React.FC<Props> = ({ containerRef, items, rev
     if (!row) return
     setActiveId(item.id)
     setPointerY(null)
-    onNavigate?.()
     row.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 

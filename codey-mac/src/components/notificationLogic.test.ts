@@ -66,6 +66,14 @@ describe('deriveNotifications', () => {
     expect(r.errorCount).toBe(0)
   })
 
+  it('lists a chat once while a thread of it runs, with or without the main chat', () => {
+    const chats = { a: chat('a') }
+    const thread = deriveNotifications(chats, { 'a#t1': { agentStatus: 'thinking' } }, { a: 'done' })
+    expect(thread.inProgress.map(c => c.chatId)).toEqual(['a'])
+    expect(thread.completed).toEqual([])
+    expect(deriveNotifications(chats, { a: { agentStatus: 'writing' }, 'a#t1': { agentStatus: 'thinking' } }, {}).inProgress).toMatchObject([{ chatId: 'a', agentStatus: 'writing' }])
+  })
+
   it('sorts each group by updatedAt descending', () => {
     const chats = {
       a: chat('a', { updatedAt: 1 }),

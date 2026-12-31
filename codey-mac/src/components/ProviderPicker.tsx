@@ -150,6 +150,7 @@ export const ProviderPickerModal: React.FC<{
         return
       }
       if (e.key !== 'Escape') return
+      e.preventDefault()
       e.stopPropagation()
       if (step) back(); else onClose()
     }

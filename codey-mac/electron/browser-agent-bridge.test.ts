@@ -204,9 +204,16 @@ describe('BrowserAgentBridge', () => {
         ...loginStatus,
         url: 'https://example.com/home', title: 'Home', authLikely: false, loggedInLikely: true, statusKey: 'home',
       }
-      await new Promise(resolve => setTimeout(resolve, 30))
-      expect(loginEvents.map(event => event.status)).toEqual(['watching', 'changed'])
+      await vi.waitFor(() => expect(loginEvents.map(event => event.status)).toEqual(['watching', 'changed']))
       expect(loginEvents[1]).toMatchObject({ chatId: 'chat-123', reason: 'signed-in', url: 'https://example.com/home' })
+
+      // The main chat and a thread of it can wait side by side.
+      loginStatus = { ...loginStatus, url: 'https://example.com/login', authLikely: true, loggedInLikely: false, statusKey: 'login' }
+      await call(info, 'POST', '/wait-login', { chatId: 'chat-123', timeoutMs: 10000 })
+      const threadWait = await call(info, 'POST', '/wait-login', { chatId: 'chat-123', threadId: 't9', timeoutMs: 10000 })
+      expect(threadWait.body).toMatchObject({ chatId: 'chat-123', threadId: 't9' })
+      loginStatus = { ...loginStatus, url: 'https://example.com/home', authLikely: false, loggedInLikely: true, statusKey: 'home' }
+      await vi.waitFor(() => expect(loginEvents.slice(2).filter(event => event.status === 'changed').map(event => event.threadId).sort()).toEqual(['t9', undefined]))
 
       const profiles = await call(info, 'GET', '/profiles')
       expect(profiles).toEqual({ status: 200, body: { active: null, profiles: [] } })

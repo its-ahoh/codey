@@ -392,6 +392,8 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
             type: 'tool_end',
             tool: toolName,
             message: `${toolName}: ${outcome}`,
+            ...(toolResult.toolUseId ? { callId: toolResult.toolUseId } : {}),
+            ...(outcome === 'failed' ? { failed: true } : {}),
             output: toolResult.text,
             // Edit/Write echo the file's prior content. The gateway's own
             // tool_start snapshot races the CLI's write, so this is the
@@ -505,6 +507,7 @@ export class ClaudeCodeAdapter extends BaseAgentAdapter {
                 type: 'tool_start',
                 tool: toolName,
                 message: inputSummary ? `${toolName}(${inputSummary})` : toolName,
+                ...(block.id ? { callId: block.id } : {}),
                 input: block.input,
               });
             }

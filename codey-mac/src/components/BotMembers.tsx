@@ -60,7 +60,7 @@ function MembersDialog({ chat, onClose }: { chat: Chat; onClose: () => void }) {
   const canSave = !busy && !loading && members.length >= 2 && (!direct || !!title.trim())
   return createPortal(<div onClick={e => { if (e.target === e.currentTarget && !busy) onClose() }} style={{ position: 'fixed', inset: 0, zIndex: 10000, background: '#0008', display: 'grid', placeItems: 'center' }}>
     <div ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-label={direct ? 'Invite Bots' : 'Group members'} onKeyDown={e => {
-      if (e.key === 'Escape' && !busy) onClose()
+      if (e.key === 'Escape') { e.preventDefault(); if (!busy) onClose() }
       if (e.key === 'Tab') {
         const nodes = panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), summary')
         if (!nodes?.length) return

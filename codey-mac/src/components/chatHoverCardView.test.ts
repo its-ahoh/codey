@@ -149,6 +149,20 @@ describe('buildChatHoverCard', () => {
   })
 })
 
+describe('a paused team', () => {
+  const paused = { askingBot: 'ben', question: '?' } as any
+  it('is told apart from a running turn, in a thread too', () => {
+    const status = (extra: Partial<Chat>) => buildChatHoverCard(chat(extra), { now: NOW }).status.label
+    expect(status({ pendingTeam: paused })).toContain('waiting on your reply')
+    expect(status({ tasks: [{ id: 't', title: 'T', anchorMessageId: 'a', createdAt: 1, updatedAt: 1, pendingTeam: paused }] })).toContain('waiting on your reply')
+    const c = chat({ pendingTeam: paused })
+    const label = (runningTurns: string[]) => buildChatHoverCard(c, { now: NOW, activity: 'working', runningTurns }).status.label
+    expect(label([c.id])).not.toContain('waiting')
+    // Another conversation of the chat being busy does not hide the question.
+    expect(label([`${c.id}#t`])).toContain('waiting on your reply')
+  })
+})
+
 describe('clampCardTop', () => {
   it('keeps the card aligned with the row when it fits', () => {
     expect(clampCardTop(200, 300, 900)).toBe(200)

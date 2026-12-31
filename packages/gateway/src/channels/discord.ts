@@ -43,6 +43,10 @@ export class DiscordHandler extends BaseChannelHandler {
     this.client.on('messageCreate', (msg: Message) => {
       if (msg.author.bot) return;
       if (!msg.content) return;
+      // A channel is one conversation; threads live in the Mac app. Replies
+      // can only be sent to a plain text channel, so a message from a Discord
+      // thread would run a whole turn and then answer nobody.
+      if (msg.channel?.isThread?.()) return;
 
       const message: UserMessage = {
         id: msg.id,

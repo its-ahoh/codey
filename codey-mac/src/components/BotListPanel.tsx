@@ -5,6 +5,8 @@ import { SidebarFooter, SidebarAction, SidebarSearch, type SidebarCommonProps } 
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { apiService, type BotDto } from '../services/api'
 import { useChats } from '../hooks/useChats'
+import { chatFlight } from '../../../packages/core/src/chat-tasks'
+import { branchMessages } from './threadModel'
 import { C } from '../theme'
 import { BotAvatar } from './BotAvatar'
 import { UIIcon } from './UIIcons'
@@ -107,9 +109,10 @@ export function BotListPanel(props: Props) {
       {!loading && !rows.length && <p style={{ color: C.fg3, fontSize: 12 }}>{search ? 'No matching chats.' : 'Create a Bot to start chatting. Invite other Bots from the chat to form a group.'}</p>}
       {rows.map(({ key, title, chat, bot, messageMatch }) => {
         const active = chat?.id === state.selectedChatId
-        const running = !!chat && !!state.inFlight[chat.id]
-        const queued = !!chat && !!state.inFlight[chat.id]?.queuedPosition
-        const last = chat?.messages[chat.messages.length - 1]
+        const flight = chat && chatFlight(state.inFlight, chat.id)
+        const running = !!flight
+        const queued = !!flight?.queuedPosition
+        const last = chat && branchMessages(chat, null).at(-1)
         const awaiting = !running && last?.role === 'assistant' && (last.botStatus === 'askedUser' || !!last.userQuestion || !!last.choices?.length)
         const unread = chat && !active ? state.unreadChats[chat.id] : undefined
         const avatarState = queued ? 'waiting' : running ? 'working'

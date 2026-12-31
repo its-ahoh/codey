@@ -138,12 +138,19 @@ export function resolveTurnSoundFile(sound: TurnSound, customFile: string | unde
   return customFile && isPlayableSoundPath(customFile) && exists(customFile) ? customFile : TURN_SOUND_FILES[sound]
 }
 
+/** A question marked answered or cancelled can be tidied up with no turn running,
+ *  so such an event is no sign of one. */
+export function isClosedQuestion(ev: { type: string; message?: unknown }): boolean {
+  return ev.type === 'bot_interaction'
+    && (ev.message as { botInteraction?: { status?: string } } | undefined)?.botInteraction?.status !== 'pending'
+}
+
 const TERMINAL_TYPES = new Set(['done', 'error', 'stopped'])
 
 // Per-chat turn state: dedupes notifications (one per turn) and tells the
 // action-button handler whether a new turn is already running (stale button).
 export interface TurnTracker {
-  observe(ev: { type: string; chatId: string; skillNotice?: boolean }): void
+  observe(ev: { type: string; chatId: string; skillNotice?: boolean; message?: unknown }): void
   markNotified(chatId: string): void
   alreadyNotified(chatId: string): boolean
   isInFlight(chatId: string): boolean
@@ -156,7 +163,7 @@ export function createTurnTracker(): TurnTracker {
     observe(ev) {
       // Skill suggestions/evolution notices are emitted by the fire-and-forget
       // post-run pass after `done`. They are notices, not a new running turn.
-      if (ev.type === 'info' && ev.skillNotice) return
+      if ((ev.type === 'info' && ev.skillNotice) || isClosedQuestion(ev)) return
       if (TERMINAL_TYPES.has(ev.type)) {
         inFlight.delete(ev.chatId)
       } else {

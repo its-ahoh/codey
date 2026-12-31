@@ -86,8 +86,6 @@ interface Props {
   containerRef: React.RefObject<HTMLElement | null>
   /** Changes whenever the rendered conversation does, to re-run the search. */
   revision: string | number
-  /** Called when a jump moves the viewport, so autoscroll stops fighting it. */
-  onNavigate?: () => void
 }
 
 /**
@@ -100,7 +98,7 @@ interface Props {
  * hence the defaultPrevented bail below, which keeps ⌘F on whichever search is
  * more specific to what's open.
  */
-export const ChatFindBar: React.FC<Props> = ({ containerRef, revision, onNavigate }) => {
+export const ChatFindBar: React.FC<Props> = ({ containerRef, revision }) => {
   const [open, setOpen] = React.useState(false)
   const [query, setQuery] = React.useState('')
   // Off: case-insensitive. On: only exactly-cased hits count.
@@ -199,7 +197,6 @@ export const ChatFindBar: React.FC<Props> = ({ containerRef, revision, onNavigat
 
   const goTo = (direction: 1 | -1) => {
     if (total === 0) return
-    onNavigate?.()
     setIndex(stepMatchIndex(activeIndex, total, direction))
   }
 
@@ -219,7 +216,7 @@ export const ChatFindBar: React.FC<Props> = ({ containerRef, revision, onNavigat
           value={query}
           placeholder="Find in conversation"
           aria-label="Find in conversation"
-          onChange={e => { setQuery(e.target.value); setIndex(0); onNavigate?.() }}
+          onChange={e => { setQuery(e.target.value); setIndex(0) }}
           onKeyDown={onKeyDown}
         />
         <button

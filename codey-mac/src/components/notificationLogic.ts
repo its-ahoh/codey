@@ -1,4 +1,5 @@
 import type { Chat } from '../types'
+import { chatFlight, turnKeyChatId } from '../../../packages/core/src/chat-tasks'
 import type { AgentActivity } from './agentActivity'
 
 /** Subset of useChats' internal InFlight needed to render a notification. */
@@ -51,7 +52,9 @@ export function deriveNotifications(
   unreadChats: Record<string, UnreadKind>,
 ): NotificationData {
   const inProgress: InProgressItem[] = []
-  for (const chatId of Object.keys(inFlight)) {
+  // One entry per chat, whichever of its conversations is running.
+  for (const chatId of new Set(Object.keys(inFlight).map(turnKeyChatId))) {
+    const flight = chatFlight(inFlight, chatId)!
     const chat = chats[chatId]
     if (!chat) continue
     inProgress.push({
@@ -59,15 +62,15 @@ export function deriveNotifications(
       title: chat.title,
       workspaceName: chat.workspaceName,
       updatedAt: chat.updatedAt,
-      agentStatus: inFlight[chatId].agentStatus,
-      queuedPosition: inFlight[chatId].queuedPosition,
+      agentStatus: flight.agentStatus,
+      queuedPosition: flight.queuedPosition,
     })
   }
   inProgress.sort((a, b) => b.updatedAt - a.updatedAt)
 
   const completed: NotificationItem[] = []
   for (const chatId of Object.keys(unreadChats)) {
-    if (inFlight[chatId]) continue
+    if (chatFlight(inFlight, chatId)) continue
     const chat = chats[chatId]
     if (!chat) continue
     completed.push({

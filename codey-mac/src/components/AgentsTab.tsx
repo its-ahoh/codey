@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
+import { notifyConfigChanged } from './configChanged'
 import { C } from '../theme'
-import { pageStyle, Section, selectStyle, Toggle, unwrap } from './settingsAtoms'
+import { pageStyle, Section, Toggle, unwrap } from './settingsAtoms'
 import { AGENT_INSTALL_URL, AGENT_NAMES } from './SettingsTab'
 import {
   AgentEnvEditor,
@@ -18,6 +19,7 @@ import { AgentUpdateFailureModal } from './AgentUpdateFailureModal'
 import { publishAgentUpdates, refreshAgentUpdates, useAgentUpdates, type Availability } from './agentUpdates'
 import { cardView, clearSignIn, refreshAuthStatus, startSignIn, useAgentSignIn, useAuthStatus } from './agentSignIn'
 import { UIIcon } from './UIIcons'
+import { EffortLevelLabel, EffortSlider } from './EffortSlider'
 import {
   AGENT_TEAMS_AGENT,
   envWithoutAgentTeams,
@@ -31,8 +33,6 @@ interface Props {
 }
 
 type AgentSlot = { enabled?: boolean; defaultModel?: string; defaultEffort?: string; env?: Record<string, string> }
-
-const EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
 type Failure = { agent: string; command: string; output: string }
 
@@ -131,6 +131,7 @@ export const AgentsTab: React.FC<Props> = ({ isGatewayRunning }) => {
     setAgents(prev => ({ ...prev, [name]: slot }))
     try {
       unwrap(await window.codey.agents.set({ [name]: slot }))
+      notifyConfigChanged()
     } catch (e: any) { setError(e?.message ?? String(e)) }
   }, [agents])
 
@@ -268,15 +269,15 @@ export const AgentsTab: React.FC<Props> = ({ isGatewayRunning }) => {
                   <div style={rowLabelStyle}>Effort</div>
                   <div style={rowHintStyle}>Used when neither the chat nor a bot overrides it.</div>
                 </div>
-                <select
-                  value={agents[a]?.defaultEffort ?? 'medium'}
-                  onChange={e => { void saveSlot(a, { defaultEffort: e.target.value }) }}
-                  style={{ ...selectStyle, width: 180, height: 28, padding: '0 10px' }}
-                >
-                  {EFFORT_OPTIONS.map(o => (
-                    <option key={o} value={o}>{o}</option>
-                  ))}
-                </select>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+                  <EffortLevelLabel level={agents[a]?.defaultEffort ?? 'medium'} />
+                  <EffortSlider
+                    ariaLabel={`${a} effort`}
+                    value={agents[a]?.defaultEffort ?? 'medium'}
+                    onChange={level => { void saveSlot(a, { defaultEffort: level }) }}
+                    style={{ width: 180 }}
+                  />
+                </div>
               </div>
 
               {a === AGENT_TEAMS_AGENT && (

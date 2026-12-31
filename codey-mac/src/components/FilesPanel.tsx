@@ -1,5 +1,5 @@
 import React from 'react'
-import type { WriteDiff, Chat, ChatMessage } from '../types'
+import type { WriteDiff, Chat } from '../types'
 import { C } from '../theme'
 import { CombinedDiffView, normalizeTool } from './toolFormat'
 import { stepMatchIndex } from './diffSearch'
@@ -11,381 +11,8 @@ import { isImageFilePath } from './fileImage'
 import { parseUnifiedPatch } from './unifiedPatch'
 import { parseFileChangeOutput, parseShellWriteTargets, shellCommandText } from './shellWrites'
 import { pickChangeSource, type GitFileDiff } from './changeSource'
-import { ToolCallList } from './ToolCallList'
-import { QuickQuestionView } from './QuickQuestionView'
-import { TaskHud } from './TaskHud'
 import { UIIcon } from './UIIcons'
-
-export type ContextPanelTab = 'current' | 'task' | 'files' | 'qq'
-
-interface Props {
-  chat: Chat
-  selectedTurnId: string | null
-  followLatest: boolean
-  /** 1-based index of the selected assistant turn. Kept for callers; unused since the turn header was removed. */
-  selectedTurnIndex?: number | null
-  /** Effective agent for this chat (resolved by ChatTab from override/bot/default). */
-  effectiveAgent: string
-  /** Effective model for this chat. May be undefined when no model is resolvable. */
-  effectiveModel?: string
-  /** Bot name actively bound to the selected turn, when chat selection is a bot. */
-  botName?: string
-  /** Team name actively bound, when chat selection is a team. */
-  teamName?: string
-  /** Authored flow graph for the chat's team, if any. */
-  teamGraph?: import('../../../packages/core/src/team-graph').TeamGraph
-  /** Working directory of the workspace, used to render relative file paths. */
-  workingDir?: string
-  width: number
-  onFollowLatest: () => void
-  onClose: () => void
-  onResize: (next: number) => void
-  onRevealFile: (absPath: string) => void
-  onScrollToStep: (messageId: string, stepNum: number) => void
-  /** True when the selected turn is the last assistant message and the chat is currently in flight. */
-  isTurnStreaming: boolean
-  /** Controlled active tab. When omitted the panel manages its own tab state. */
-  activeTab?: ContextPanelTab
-  onTabChange?: (tab: ContextPanelTab) => void
-  /** Focused when the QQ tab opens via a trigger. */
-  qqInputRef?: React.RefObject<HTMLTextAreaElement>
-  /** Called after the user clicks "Answer" in the Task HUD — should focus the composer. */
-  onAnswerNextAction: () => void
-  /** Whether the task brief is currently being generated. */
-  taskBriefLoading: boolean
-  /** Called when the task tab becomes visible — triggers brief generation. */
-  onTaskTabShown: () => void
-  /** Settings switch. Off drops the Status tab entirely. Defaults to on. */
-  statusPanelEnabled?: boolean
-  /** Render inside the shared right-panel shell, which owns resize and close controls. */
-  embedded?: boolean
-}
-
-export const ChatContextPanel: React.FC<Props> = ({
-  chat, selectedTurnId, followLatest,
-  workingDir,
-  width, onFollowLatest, onClose, onResize, onRevealFile, onScrollToStep, isTurnStreaming,
-  activeTab, onTabChange, qqInputRef,
-  onAnswerNextAction, taskBriefLoading, onTaskTabShown,
-  statusPanelEnabled = true,
-  embedded = false,
-}) => {
-  const turn: ChatMessage | undefined = selectedTurnId
-    ? chat.messages.find(m => m.id === selectedTurnId && m.role === 'assistant')
-    : undefined
-
-
-  // The user message that produced this turn — its attachments are surfaced below.
-  const triggeringUserMsg: ChatMessage | undefined = (() => {
-    if (!turn) return undefined
-    const idx = chat.messages.findIndex(m => m.id === turn.id)
-    if (idx <= 0) return undefined
-    for (let i = idx - 1; i >= 0; i--) {
-      if (chat.messages[i].role === 'user') return chat.messages[i]
-    }
-    return undefined
-  })()
-
-  const latestAssistantId: string | null = (() => {
-    for (let i = chat.messages.length - 1; i >= 0; i--) {
-      if (chat.messages[i].role === 'assistant') return chat.messages[i].id
-    }
-    return null
-  })()
-
-  const teamWhiteboard = turn?.teamTurnId
-    ? [...chat.messages].reverse().find(message =>
-        message.teamTurnId === turn.teamTurnId && message.teamBlackboard
-      )?.teamBlackboard
-    : undefined
-
-  const [localTab, setLocalTab] = React.useState<ContextPanelTab>('current')
-  const requestedTab: ContextPanelTab = activeTab ?? localTab
-  // With the Status panel switched off the tab disappears; a chat left sitting
-  // on it falls back to Tools rather than rendering an empty body.
-  const tab: ContextPanelTab = requestedTab === 'task' && !statusPanelEnabled ? 'current' : requestedTab
-  const setTab = (t: ContextPanelTab) => { if (onTabChange) onTabChange(t); else setLocalTab(t) }
-
-  React.useEffect(() => { if (tab === 'task') onTaskTabShown() }, [tab])
-
-  // Resize drag handler
-  const onResizerMouseDown = (e: React.MouseEvent) => {
-    e.preventDefault()
-    const startX = e.clientX
-    const startW = width
-    const move = (mv: MouseEvent) => {
-      const next = Math.max(260, Math.min(900, startW + (startX - mv.clientX)))
-      onResize(next)
-    }
-    const up = () => {
-      window.removeEventListener('mousemove', move)
-      window.removeEventListener('mouseup', up)
-    }
-    window.addEventListener('mousemove', move)
-    window.addEventListener('mouseup', up)
-  }
-
-  return (
-    <div style={{ ...styles.root, width: embedded ? '100%' : width, ...(embedded ? styles.rootEmbedded : null) }}>
-      {!embedded && <div style={styles.resizer} onMouseDown={onResizerMouseDown} title="Drag to resize" />}
-      {/* Controls. The turn's prompt and timestamp already head the turn in the
-          transcript, so repeating them here only cost vertical space. The bar
-          renders only when a control needs it. */}
-      {(!followLatest || !embedded) && (
-        <div style={styles.header}>
-          {!followLatest && (
-            <button style={styles.followPill} onClick={onFollowLatest} title="Follow live updates">Follow latest ↓</button>
-          )}
-          {!embedded && <button style={styles.closeBtn} onClick={onClose} aria-label="Close panel">×</button>}
-        </div>
-      )}
-
-      {/* Tabs */}
-      <div style={styles.tabs} role="tablist">
-        {statusPanelEnabled && (
-          <button
-            role="tab"
-            aria-selected={tab === 'task'}
-            style={{ ...styles.tab, ...(tab === 'task' ? styles.tabActive : null) }}
-            onClick={() => setTab('task')}
-          >Status</button>
-        )}
-        <button
-          role="tab"
-          aria-selected={tab === 'current'}
-          style={{ ...styles.tab, ...(tab === 'current' ? styles.tabActive : null) }}
-          onClick={() => setTab('current')}
-        >Tools</button>
-        <button
-          role="tab"
-          aria-selected={tab === 'files'}
-          style={{ ...styles.tab, ...(tab === 'files' ? styles.tabActive : null) }}
-          onClick={() => setTab('files')}
-        >Files</button>
-        <button
-          role="tab"
-          aria-selected={tab === 'qq'}
-          style={{ ...styles.tab, ...(tab === 'qq' ? styles.tabActive : null) }}
-          onClick={() => setTab('qq')}
-        >Q&amp;A</button>
-      </div>
-
-      <div style={styles.body}>
-        {tab === 'qq' ? (
-          <QuickQuestionView chatId={chat.id} inputRef={qqInputRef} />
-        ) : tab === 'task' ? (
-          <TaskHud
-            brief={chat.taskBrief}
-            loading={taskBriefLoading}
-            onAnswer={(messageId) => {
-              if (messageId) onScrollToStep(messageId, 0)
-              onAnswerNextAction()
-            }}
-          />
-        ) : tab === 'current' ? (
-          <>
-            {turn?.teamTurnId && <WhiteboardSection whiteboard={teamWhiteboard} />}
-
-            {turn && <ToolTimeline toolCalls={turn.toolCalls ?? []} />}
-            {turn && <FilesTouched toolCalls={turn.toolCalls ?? []} workingDir={workingDir} onReveal={onRevealFile} />}
-            {triggeringUserMsg?.attachments && triggeringUserMsg.attachments.length > 0 && (
-              <AttachmentsSection attachments={triggeringUserMsg.attachments} />
-            )}
-            {chat.pendingTeam && turn && turn.id === latestAssistantId && (
-              <PendingTeamSection pending={chat.pendingTeam} />
-            )}
-            {turn && (turn.toolCalls?.length ?? 0) === 0 && (
-              <Section title="Tool calls">
-                <div style={styles.emptyHint}>No tool activity for this turn.</div>
-              </Section>
-            )}
-            {!turn && <div style={styles.emptyHint}>Send a message to see run context.</div>}
-
-          </>
-        ) : (
-          <FileChangesView
-            chat={chat}
-            workingDir={workingDir}
-            selectedTurnId={selectedTurnId}
-            onReveal={onRevealFile}
-          />
-        )}
-      </div>
-    </div>
-  )
-}
-
-const FILE_TOOLS = new Set(['Read', 'Edit', 'Write', 'NotebookEdit'])
-
-const WhiteboardSection: React.FC<{
-  whiteboard?: NonNullable<ChatMessage['teamBlackboard']>
-}> = ({ whiteboard }) => {
-  const groups = whiteboard ? [
-    { label: 'Decisions', entries: whiteboard.decisions, color: C.accent },
-    { label: 'Open questions', entries: whiteboard.open, color: C.yellow },
-    { label: 'Facts', entries: whiteboard.facts, color: C.fg2 },
-    { label: 'Handoffs', entries: whiteboard.handoffs, color: C.purple },
-  ].filter(group => group.entries.length > 0) : []
-
-  return (
-    <Section title="Whiteboard">
-      {groups.length === 0 ? (
-        <div style={styles.emptyHint}>Bots have not added anything yet.</div>
-      ) : groups.map(group => (
-        <div key={group.label} style={styles.whiteboardGroup}>
-          <div style={{ ...styles.whiteboardGroupTitle, color: group.color }}>{group.label}</div>
-          {group.entries.map((entry, index) => (
-            <div key={`${entry.bot}-${entry.step}-${index}`} style={styles.whiteboardEntry}>
-              <div style={styles.whiteboardText}>{entry.text}</div>
-              <div style={styles.whiteboardMeta}>{entry.bot} · step {entry.step}</div>
-            </div>
-          ))}
-        </div>
-      ))}
-    </Section>
-  )
-}
-
-const FilesTouched: React.FC<{
-  toolCalls: import('../types').ToolCallEntry[]
-  workingDir?: string
-  onReveal: (absPath: string) => void
-}> = ({ toolCalls, workingDir, onReveal }) => {
-  const paths: string[] = []
-  const seen = new Set<string>()
-  for (const tc of toolCalls) {
-    if (tc.type !== 'tool_start') continue
-    if (!tc.tool || !FILE_TOOLS.has(tc.tool)) continue
-    const p = (tc.input as any)?.file_path
-    if (typeof p !== 'string' || !p) continue
-    if (!seen.has(p)) { seen.add(p); paths.push(p) }
-  }
-  if (paths.length === 0) return null
-
-  const display = (abs: string): string => {
-    if (workingDir && abs.startsWith(workingDir)) {
-      const rel = abs.slice(workingDir.length).replace(/^\/+/, '')
-      return rel || abs
-    }
-    return abs
-  }
-
-  return (
-    <Section title="Files touched">
-      <div style={filesStyles.list}>
-        {paths.sort().map(p => (
-          <div key={p} style={filesStyles.row} title={p}>
-            <span style={filesStyles.path}>{display(p)}</span>
-            <button
-              style={filesStyles.iconBtn}
-              onClick={() => onReveal(p)}
-              title="Reveal in Finder"
-            >⤴</button>
-            <button
-              style={filesStyles.iconBtn}
-              onClick={() => navigator.clipboard.writeText(p)}
-              title="Copy path"
-            >⧉</button>
-          </div>
-        ))}
-      </div>
-    </Section>
-  )
-}
-
-const filesStyles: Record<string, React.CSSProperties> = {
-  list: { display: 'flex', flexDirection: 'column', gap: 2 },
-  row: {
-    display: 'flex', alignItems: 'center', gap: 4,
-    padding: '2px 0', fontSize: 12,
-  },
-  path: {
-    flex: 1, color: C.fg2, fontFamily: 'Menlo, Monaco, "Courier New", monospace',
-    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0,
-  },
-  iconBtn: {
-    background: 'transparent', border: 'none', color: C.fg3,
-    cursor: 'pointer', fontSize: 12, padding: '0 4px', flexShrink: 0,
-  },
-}
-
-const ToolTimeline: React.FC<{ toolCalls: import('../types').ToolCallEntry[] }> = ({ toolCalls }) => {
-  if (toolCalls.length === 0) return null
-  return (
-    <Section title="Tool calls">
-      <ToolCallList toolCalls={toolCalls} />
-    </Section>
-  )
-}
-
-const AttachmentsSection: React.FC<{ attachments: import('../types').FileAttachment[] }> = ({ attachments }) => {
-  if (!attachments.length) return null
-  return (
-    <Section title="Attachments">
-      <div style={attStyles.row}>
-        {attachments.map(a => {
-          const isImage = a.mimeType.startsWith('image/')
-          if (isImage) {
-            return (
-              <img
-                key={a.id}
-                src={`codey-asset://file/${encodeURIComponent(a.path)}`}
-                alt={a.name}
-                title={a.name}
-                style={attStyles.img}
-                onClick={() => window.codey?.openPath?.(a.path)}
-              />
-            )
-          }
-          return (
-            <div key={a.id} style={attStyles.chip} title={a.name} onClick={() => window.codey?.openPath?.(a.path)}>
-              {a.name}
-            </div>
-          )
-        })}
-      </div>
-    </Section>
-  )
-}
-
-const attStyles: Record<string, React.CSSProperties> = {
-  row: { display: 'flex', flexWrap: 'wrap', gap: 6 },
-  img: {
-    width: 64, height: 64, objectFit: 'cover',
-    borderRadius: 6, border: `1px solid ${C.border2}`, cursor: 'pointer',
-  },
-  chip: {
-    padding: '4px 8px', background: C.surface3, border: `1px solid ${C.border2}`,
-    borderRadius: 6, fontSize: 12, color: C.fg2, cursor: 'pointer',
-    maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-  },
-}
-
-const PendingTeamSection: React.FC<{ pending: NonNullable<Chat['pendingTeam']> }> = ({ pending }) => {
-  // Both variants of PendingTeamState (mode: 'sequential' and mode: 'auto')
-  // expose askingBot + question — see packages/core/src/types/pending-team.ts.
-  const botName = pending.askingBot
-  const question = pending.question
-  return (
-    <Section title="Pending team">
-      <div style={pendStyles.callout}>
-        <div style={pendStyles.title}>Waiting on input for {botName}</div>
-        {question && <div style={pendStyles.body}>{question}</div>}
-        <div style={pendStyles.hint}>Type a reply in the chat to resume the team.</div>
-      </div>
-    </Section>
-  )
-}
-
-const pendStyles: Record<string, React.CSSProperties> = {
-  callout: {
-    background: 'rgba(255, 196, 0, 0.10)', border: '1px solid rgba(255, 196, 0, 0.35)',
-    borderRadius: 6, padding: '8px 10px',
-  },
-  title: { color: C.fg, fontSize: 12, fontWeight: 600, marginBottom: 4 },
-  body: { color: C.fg2, fontSize: 12, marginBottom: 6, whiteSpace: 'pre-wrap' },
-  hint: { color: C.fg3, fontSize: 11, fontStyle: 'italic' },
-}
+import { PanelEmpty, panel } from './panelAtoms'
 
 type FileChange = {
   msgId: string
@@ -606,23 +233,21 @@ const TreeRows: React.FC<{
   <>
     {nodes.map(node => {
       const expanded = node.isDir && node.changed !== toggled.has(node.path)
-      const isNew = !node.isDir && node.touch?.kind !== 'read' && node.removed === 0 && node.added > 0
       const hasCounts = node.added > 0 || node.removed > 0
       const badge = node.touch?.kind === 'read'
         ? <span style={treeStyles.tag} title="Read by the agent">read</span>
         : hasCounts
           ? <ChangeCounts added={node.added} removed={node.removed} muted={node.isDir} />
           : null
-      // Changed names are yellow (modified) or green (all new lines), the way
-      // editors mark a dirty tree, so they read at a glance among grey names.
-      const nameColor = node.changed ? (isNew ? C.green : C.yellow) : C.fg2
+      // A changed file stands out by weight among the grey names; the only
+      // color on the row is its +/− count.
+      const nameColor = node.changed ? C.fg : C.fg3
       return (
         <React.Fragment key={node.path}>
           <div
             style={{
               ...treeStyles.row,
-              paddingLeft: 6 + depth * 14,
-              ...(node.changed ? treeStyles.rowChanged : null),
+              paddingLeft: depth * 14,
             }}
             title={node.isDir ? node.path : `${node.path}\nClick to open`}
             onClick={() => (node.isDir ? onToggle(node.path) : onOpen(node.path))}
@@ -634,7 +259,7 @@ const TreeRows: React.FC<{
                 </span>
               )}
             </span>
-            <span style={{ ...treeStyles.icon, color: node.changed ? nameColor : C.fg3 }}>
+            <span style={{ ...treeStyles.icon, color: node.changed ? C.fg2 : C.fg3 }}>
               <UIIcon name={node.isDir ? (expanded ? 'folder-open' : 'folder') : 'file'} size={13} />
             </span>
             <span style={{
@@ -642,7 +267,6 @@ const TreeRows: React.FC<{
               color: nameColor,
               ...(node.changed ? treeStyles.nameChanged : null),
             }}>{node.name}</span>
-            {node.changed && !node.isDir && <span style={{ ...treeStyles.dot, background: nameColor }} />}
             {badge}
           </div>
           {expanded && (
@@ -660,12 +284,24 @@ const TreeRows: React.FC<{
   </>
 )
 
-const FileChangesView: React.FC<{
+/** How many files this chat changed, for the count on the Files tab. A file a
+ *  command wrote counts once its change was recorded. */
+export function changedFileCount(chat: Chat, workingDir?: string): number {
+  const paths = new Set(extractChanges(chat).map(c => c.path).filter(Boolean))
+  for (const w of extractShellWrites(chat, workingDir)) if (w.diffs.length > 0) paths.add(w.path)
+  return paths.size
+}
+
+/** The Files tab: the workspace tree with what this chat changed, and the diff
+ *  or text of the file opened from it. */
+export const FilesPanel: React.FC<{
   chat: Chat
   workingDir?: string
   selectedTurnId: string | null
+  followLatest: boolean
+  onFollowLatest: () => void
   onReveal: (absPath: string) => void
-}> = ({ chat, workingDir, selectedTurnId, onReveal }) => {
+}> = ({ chat, workingDir, selectedTurnId, followLatest, onFollowLatest, onReveal }) => {
   const changes = React.useMemo(() => extractChanges(chat), [chat])
   const reads = React.useMemo(() => extractReads(chat), [chat])
   const shellWrites = React.useMemo(() => extractShellWrites(chat, workingDir), [chat, workingDir])
@@ -710,17 +346,19 @@ const FileChangesView: React.FC<{
         setFocusTick(t => t + 1)
       }
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    // At the document, so it is taken before the chat's own ⌘F at the window.
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
   }, [])
-  // Esc with search closed steps back from the open file to the tree.
+  // Esc with search closed steps back from the open file to the tree. Taken
+  // at the document, before the window handler of the chat reads it as "stop".
   React.useEffect(() => {
     if (!openPath || searchOpen) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.preventDefault(); setOpenPath(null) }
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) { e.preventDefault(); setOpenPath(null) }
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
   }, [openPath, searchOpen])
   React.useEffect(() => {
     if (!searchOpen) return
@@ -900,8 +538,8 @@ const FileChangesView: React.FC<{
 
   if (tree.root.length === 0 && tree.outside.length === 0) {
     return (
-      <div style={styles.emptyHint}>
-        {workingDir ? 'No files found in the workspace yet.' : 'No file activity in this chat yet.'}
+      <div style={panel.page}>
+        <PanelEmpty>{workingDir ? 'No files found in the workspace yet.' : 'No file activity in this chat yet.'}</PanelEmpty>
       </div>
     )
   }
@@ -912,7 +550,7 @@ const FileChangesView: React.FC<{
   const openIsImage = openPath ? isImageFilePath(openPath) : false
 
   return (
-    <div>
+    <div style={{ ...panel.page, padding: '12px 14px' }}>
       {searchOpen && (
         <div style={fcStyles.searchBar}>
           <div style={fcStyles.searchField}>
@@ -969,8 +607,11 @@ const FileChangesView: React.FC<{
             onClick={() => setFilter('turn')}
             disabled={!selectedTurnId}
             title={selectedTurnId ? 'Show only this turn' : 'Select a turn to filter'}
-          >This turn</button>
+          >{followLatest ? 'This turn' : 'Selected turn'}</button>
         </div>
+        {!followLatest && filter === 'turn' && (
+          <button style={panel.link} onClick={onFollowLatest} title="Follow live updates">Back to latest</button>
+        )}
         <div style={fcStyles.summary}>
           {changedCount === 0
             ? 'No changes'
@@ -1047,6 +688,12 @@ const FileChangesView: React.FC<{
                   title="Reveal in Finder"
                 >⤴</button>
               )}
+              <button
+                style={fcStyles.iconBtn}
+                onClick={() => { void navigator.clipboard.writeText(openPath) }}
+                title="Copy path"
+                aria-label="Copy path"
+              >⧉</button>
             </div>
             <div style={fcStyles.changeBody}>
               {openIsImage ? (
@@ -1098,18 +745,10 @@ const FileChangesView: React.FC<{
 }
 
 const treeStyles: Record<string, React.CSSProperties> = {
-  tree: {
-    marginBottom: 12, border: `1px solid ${C.border2}`,
-    borderRadius: 8, overflow: 'hidden', background: C.surface2, padding: '4px 0',
-  },
+  tree: { marginBottom: 12 },
   row: {
     display: 'flex', alignItems: 'center', gap: 5,
-    minHeight: 24, paddingRight: 8, cursor: 'pointer', userSelect: 'none',
-    borderLeft: '3px solid transparent',
-  },
-  rowChanged: {
-    background: `color-mix(in srgb, ${C.yellow} 10%, transparent)`,
-    borderLeftColor: C.yellow,
+    minHeight: 26, cursor: 'pointer', userSelect: 'none',
   },
   chevron: {
     color: C.fg2, width: 12, height: 16, flexShrink: 0,
@@ -1122,23 +761,19 @@ const treeStyles: Record<string, React.CSSProperties> = {
     overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
   },
   nameChanged: { fontWeight: 600 },
-  dot: { width: 6, height: 6, borderRadius: 3, flexShrink: 0 },
   counts: {
     flexShrink: 0, fontSize: 12, fontWeight: 600, fontVariantNumeric: 'tabular-nums',
     fontFamily: 'Menlo, Monaco, "Courier New", monospace',
   },
   tag: {
-    flexShrink: 0, color: C.fg2, background: C.surface3, border: `1px solid ${C.border2}`,
-    borderRadius: 999, fontSize: 11, fontWeight: 600, padding: '1px 6px',
-    textTransform: 'uppercase', letterSpacing: 0.4,
+    flexShrink: 0, color: C.fg3, fontSize: 12,
   },
   outsideHeader: {
-    color: C.fg3, fontSize: 11, fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.5,
-    padding: '8px 8px 2px', borderTop: `1px solid ${C.border}`, marginTop: 4,
+    color: C.fg3, fontSize: 12, padding: '10px 0 4px', borderTop: `1px solid ${C.border}`, marginTop: 8,
   },
   backBtn: {
-    background: C.surface2, border: `1px solid ${C.border2}`, borderRadius: 6,
-    color: C.accent, fontSize: 12, fontWeight: 600, padding: '2px 8px', cursor: 'pointer', flexShrink: 0,
+    background: 'transparent', border: 'none', borderRadius: 6,
+    color: C.fg2, fontSize: 12, padding: '2px 6px 2px 0', cursor: 'pointer', flexShrink: 0,
   },
 }
 
@@ -1148,12 +783,12 @@ const fcStyles: Record<string, React.CSSProperties> = {
     gap: 10, marginBottom: 12,
   },
   // Sticky so the bar and its match counter stay reachable while the list
-  // scrolls to the current hit. -14 cancels the panel body's top padding.
+  // scrolls to the current hit. -12 cancels the page's top padding.
   searchBar: {
-    position: 'sticky', top: -14, zIndex: 6,
+    position: 'sticky', top: -12, zIndex: 6,
     display: 'flex', alignItems: 'center', gap: 4,
-    margin: '-14px -14px 10px', padding: '10px 14px',
-    background: C.surface2, borderBottom: `1px solid ${C.border}`,
+    margin: '-12px -14px 10px', padding: '10px 14px',
+    background: C.surface, borderBottom: `1px solid ${C.border}`,
   },
   // The field owns the border so the match-case toggle can sit inside it,
   // flush against the right edge.
@@ -1184,24 +819,15 @@ const fcStyles: Record<string, React.CSSProperties> = {
   },
   scopeGroup: { display: 'flex', gap: 4 },
   scopeBtn: {
-    background: C.surface2, border: `1px solid ${C.border2}`,
-    color: C.fg2, fontSize: 11, fontWeight: 600,
-    padding: '4px 9px', borderRadius: 6, cursor: 'pointer',
-    textTransform: 'uppercase', letterSpacing: 0.4,
+    background: 'transparent', border: 'none',
+    color: C.fg3, fontSize: 12, padding: '3px 8px', borderRadius: 6, cursor: 'pointer',
   },
-  scopeBtnActive: {
-    background: C.accentDim, color: C.fg, borderColor: C.accent,
-  },
-  summary: { color: C.fg2, fontSize: 12, fontWeight: 500, textAlign: 'right' },
-  fileGroup: {
-    marginBottom: 12, border: `1px solid ${C.border2}`,
-    borderRadius: 8, overflow: 'hidden', background: C.surface2,
-    boxShadow: '0 1px 2px rgba(0,0,0,0.08)',
-  },
+  scopeBtnActive: { background: C.surface3, color: C.fg },
+  summary: { color: C.fg3, fontSize: 12, textAlign: 'right' },
+  fileGroup: { marginBottom: 12 },
   fileHeader: {
     display: 'flex', alignItems: 'center', gap: 6,
-    minHeight: 34, padding: '6px 9px', borderBottom: `1px solid ${C.border}`,
-    background: C.surface3, cursor: 'pointer',
+    minHeight: 30, paddingBottom: 6, borderBottom: `1px solid ${C.border}`,
   },
   chevron: {
     color: C.fg2, width: 14, height: 16, flexShrink: 0, userSelect: 'none',
@@ -1217,94 +843,17 @@ const fcStyles: Record<string, React.CSSProperties> = {
     overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0,
   },
   fileCount: {
-    color: C.fg2, background: C.surface2, border: `1px solid ${C.border2}`,
-    borderRadius: 999, fontSize: 11, fontWeight: 600, padding: '2px 6px', flexShrink: 0,
+    color: C.fg3, fontSize: 12, flexShrink: 0,
   },
   iconBtn: {
     background: 'transparent', border: 'none', color: C.fg3,
     cursor: 'pointer', fontSize: 12, padding: '0 4px', flexShrink: 0,
   },
-  readSection: {
-    marginTop: 14, padding: '10px', background: C.surface2,
-    border: `1px solid ${C.border}`, borderRadius: 8,
-  },
-  readHeader: { color: C.fg2, fontSize: 11, fontWeight: 600, textTransform: 'uppercase' as const, letterSpacing: 0.5, marginBottom: 6 },
-  changeBody: { padding: 9, background: C.bg, display: 'flex', flexDirection: 'column', gap: 7 },
-  noNetChange: { color: C.fg3, fontSize: 12, fontStyle: 'italic' },
-  changeItem: {},
+  changeBody: { paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 7 },
+  noNetChange: { color: C.fg3, fontSize: 12 },
   patchPre: {
     margin: 0, fontSize: 12, color: C.fg,
     fontFamily: 'Menlo, Monaco, "Courier New", monospace',
     whiteSpace: 'pre-wrap', wordBreak: 'break-word',
   },
-}
-
-const Section: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
-  <div style={styles.section}>
-    <div style={styles.sectionTitle}>{title}</div>
-    <div>{children}</div>
-  </div>
-)
-
-const styles: Record<string, React.CSSProperties> = {
-  root: {
-    position: 'relative',
-    height: '100%',
-    background: C.surface2,
-    borderLeft: `1px solid ${C.border2}`,
-    display: 'flex',
-    flexDirection: 'column',
-    flexShrink: 0,
-  },
-  rootEmbedded: { borderLeft: 'none' },
-  resizer: {
-    position: 'absolute',
-    left: -7, top: 0, bottom: 0, width: 14,
-    cursor: 'col-resize',
-    zIndex: 5,
-  },
-  header: {
-    display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8,
-    padding: '8px 14px', borderBottom: `1px solid ${C.border}`,
-    flexShrink: 0,
-  },
-  tabs: {
-    display: 'flex', gap: 4,
-    padding: '8px 10px',
-    flexShrink: 0,
-  },
-  tab: {
-    flex: 1, minWidth: 0, textAlign: 'center', whiteSpace: 'nowrap',
-    // Clip to ellipsis when the panel is narrow so labels never overlap.
-    overflow: 'hidden', textOverflow: 'ellipsis',
-    background: 'transparent', border: '1px solid transparent',
-    color: C.fg3, fontSize: 13,
-    padding: '5px 5px', cursor: 'pointer', borderRadius: 8,
-    // Persistent gray underline under every tab (visible from first open);
-    // the active tab overrides the color with the accent.
-    borderBottom: '1px solid transparent', marginBottom: 0,
-  },
-  tabActive: {
-    color: C.fg, background: C.surface3,
-  },
-  followPill: {
-    background: C.accent, color: C.onAccent, border: 'none',
-    borderRadius: 10, fontSize: 11, padding: '2px 8px', cursor: 'pointer',
-  },
-  closeBtn: {
-    background: 'transparent', border: 'none', color: C.fg2,
-    fontSize: 18, lineHeight: 1, padding: '0 4px', cursor: 'pointer',
-  },
-  body: { flex: 1, overflowY: 'auto', padding: '14px' },
-  section: { marginBottom: 14 },
-  sectionTitle: {
-    color: C.fg3, fontSize: 11, fontWeight: 600, letterSpacing: 0.6,
-    textTransform: 'uppercase', marginBottom: 6,
-  },
-  whiteboardGroup: { marginBottom: 10 },
-  whiteboardGroupTitle: { fontSize: 11, fontWeight: 600, letterSpacing: 0.35, marginBottom: 4 },
-  whiteboardEntry: { padding: '7px 8px', marginBottom: 5, borderRadius: 8, background: C.surface2, border: `1px solid ${C.border}` },
-  whiteboardText: { color: C.fg, fontSize: 12, lineHeight: 1.4, overflowWrap: 'anywhere' },
-  whiteboardMeta: { color: C.fg3, fontSize: 11, marginTop: 3 },
-  emptyHint: { color: C.fg3, fontSize: 12, fontStyle: 'italic', padding: '12px 0' },
 }

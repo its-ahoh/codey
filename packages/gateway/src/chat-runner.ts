@@ -1,4 +1,4 @@
-import { BlackboardSnapshot, Chat, ChatMessage, ChecklistItem, CodingAgent, FileAttachment, TaskBrief, TeamRunSummary, ToolCallEntry, TranscriptSlice, renderSliceSection, WriteDiff } from '@codey/core';
+import { BlackboardSnapshot, Chat, ChatMessage, ChecklistItem, CodingAgent, FileAttachment, PendingTeamState, TaskBrief, TeamRunSummary, ToolCallEntry, TranscriptSlice, renderSliceSection, WriteDiff } from '@codey/core';
 
 export const MAX_CONCURRENT_AGENTS = 4;
 export const CHAT_CONTEXT_WINDOW = 40;
@@ -41,14 +41,14 @@ export const SOLO_ADVISOR_INSTRUCTION =
   'model will give you guidance, then you continue). Do not use this line unless you ' +
   'are genuinely blocked.';
 
-export type ChatStreamEvent =
+type ChatStreamEventBody =
   | { type: 'bot_interaction'; chatId: string; message: ChatMessage }
   | { type: 'chat_redirect'; chatId: string; chat: Chat; target: Chat }
   | { type: 'team_final'; chatId: string; message: ChatMessage }
   | { type: 'team_termination'; chatId: string; reason: string }
   | { type: 'queued'; chatId: string; position: number }
-  | { type: 'tool_start'; chatId: string; tool?: string; message: string; input?: Record<string, unknown>; messageId?: string; step?: number }
-  | { type: 'tool_end'; chatId: string; tool?: string; message: string; output?: string; messageId?: string; step?: number; writes?: string[]; writeDiffs?: WriteDiff[] }
+  | { type: 'tool_start'; chatId: string; tool?: string; message: string; input?: Record<string, unknown>; callId?: string; messageId?: string; step?: number }
+  | { type: 'tool_end'; chatId: string; tool?: string; message: string; output?: string; callId?: string; failed?: boolean; messageId?: string; step?: number; writes?: string[]; writeDiffs?: WriteDiff[] }
   | { type: 'info'; chatId: string; message: string; skillNotice?: boolean }
   // The agent's own task list, restated in full. Consumers replace whatever
   // they were showing; the list is authoritative, not incremental.
@@ -61,10 +61,17 @@ export type ChatStreamEvent =
   | { type: 'blackboard_update'; chatId: string; teamTurnId: string; messageId: string; blackboard: BlackboardSnapshot }
   | { type: 'team_end'; chatId: string; teamTurnId: string; summary: TeamRunSummary; taskBrief?: TaskBrief }
   | { type: 'workspace_ready'; chatId: string }
-  | { type: 'done'; memoryUsed?: import('@codey/core').ChatMessage['memoryUsed']; taskId?: string | null; tasks?: Chat['tasks']; chatId: string; response: string; /** Text for the origin channel; team turns send `output` here while `response` stays empty for the Mac. */ channelText?: string; attachments?: FileAttachment[]; bot?: string; botStatus?: 'pending' | 'running' | 'done' | 'failed' | 'askedUser'; thinking?: string; tokens?: number; durationSec?: number; agent?: 'claude-code' | 'opencode' | 'codex' | 'pi' | 'cursor' | 'grok'; model?: string; title?: string; choices?: string[]; userQuestion?: { question: string; options: Array<{ label: string; description?: string }> }; fallback?: ChatMessage['fallback']; authRequired?: ChatMessage['authRequired']; folderMissing?: ChatMessage['folderMissing']; teamTurnId?: string; failed?: boolean }
-  | { type: 'stopped'; chatId: string; userMessageId: string; text: string }
-  | { type: 'error'; chatId: string; message: string }
+  | { type: 'done'; pendingTeam?: PendingTeamState | null; memoryUsed?: import('@codey/core').ChatMessage['memoryUsed']; taskId?: string | null; tasks?: Chat['tasks']; chatId: string; response: string; /** Text for the origin channel; team turns send `output` here while `response` stays empty for the Mac. */ channelText?: string; attachments?: FileAttachment[]; bot?: string; botStatus?: 'pending' | 'running' | 'done' | 'failed' | 'askedUser'; thinking?: string; tokens?: number; durationSec?: number; agent?: 'claude-code' | 'opencode' | 'codex' | 'pi' | 'cursor' | 'grok'; model?: string; title?: string; choices?: string[]; userQuestion?: { question: string; options: Array<{ label: string; description?: string }> }; fallback?: ChatMessage['fallback']; authRequired?: ChatMessage['authRequired']; folderMissing?: ChatMessage['folderMissing']; teamTurnId?: string; failed?: boolean }
+  | { type: 'stopped'; pendingTeam?: PendingTeamState | null; chatId: string; userMessageId: string; text: string }
+  | { type: 'error'; pendingTeam?: PendingTeamState | null; chatId: string; message: string }
   | { type: 'permission_denials'; chatId: string; denials: Array<{ toolName: string; toolInput?: Record<string, unknown> }> };
+
+/**
+ * `threadId` is set on every event of a turn that runs in a thread.
+ * `pendingTeam`, on the event that ends a turn, is the team now waiting for an
+ * answer in that turn's conversation, or null when none is.
+ */
+export type ChatStreamEvent = ChatStreamEventBody & { threadId?: string };
 
 export type ChatStreamSink = (e: ChatStreamEvent) => void;
 

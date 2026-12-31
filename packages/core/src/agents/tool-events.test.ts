@@ -244,6 +244,17 @@ describe('opencode tool_use events, against a real captured stream', () => {
     expect(opencodeToolEvent({ type: 'tool', tool: 'read' })).toBeNull();
   });
 
+  it('names the call on both ends and marks a failure', () => {
+    const updates: StatusUpdate[] = [];
+    const tools = new ToolCallCollector(u => updates.push(u));
+    tools.record({ tool: 'bash', key: 'call-1', status: 'running' });
+    tools.record({ tool: 'bash', key: 'call-1', status: 'error' });
+    expect(updates).toMatchObject([{ type: 'tool_start', callId: 'call-1' }, { type: 'tool_end', callId: 'call-1', failed: true }]);
+    // A tool name standing in for a missing id does not tell calls apart.
+    tools.record({ tool: 'bash', key: 'bash', status: 'done' });
+    expect(updates.slice(2).every(u => u.callId === undefined && !u.failed)).toBe(true);
+  });
+
   it('reaches the crystallizer as a procedure with argument shapes', () => {
     // End to end: what the chat surface collects from onStatus is what
     // stepsFrom reads. This is the whole point of the fix — before it, an

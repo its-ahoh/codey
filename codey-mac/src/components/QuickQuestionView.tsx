@@ -6,6 +6,8 @@ import { apiService } from '../services/api'
 import type { FileAttachment } from '../types'
 import { ACTIVITY_LABEL } from './agentActivity'
 import { ShimmerStatus } from './ShimmerStatus'
+import { getDraft, setDraft as saveDraft } from './chatDrafts'
+import { panel } from './panelAtoms'
 
 interface Props {
   chatId: string
@@ -53,7 +55,10 @@ const MAX_ATTACHMENTS = 10
 export const QuickQuestionView: React.FC<Props> = ({ chatId, inputRef }) => {
   const { getThread, ask, stop } = useQuickQuestion()
   const thread = getThread(chatId)
-  const [draft, setDraft] = React.useState('')
+  // In the shared draft store, so typed text survives a look at another tab.
+  const draftKey = `${chatId}#quick`
+  const [draft, setDraftText] = React.useState(() => getDraft(draftKey).text)
+  const setDraft = (text: string) => { setDraftText(text); saveDraft(draftKey, { text, attachments: [] }) }
   const [pending, setPending] = React.useState<FileAttachment[]>([])
   const [uploadError, setUploadError] = React.useState<string | null>(null)
   const [isDragging, setIsDragging] = React.useState(false)
@@ -151,21 +156,31 @@ export const QuickQuestionView: React.FC<Props> = ({ chatId, inputRef }) => {
     }
   }
 
+  // Esc in here is about the quick question. Left alone it would reach the
+  // chat's own handler and stop the main chat's turn.
+  const onEscape = (e: React.KeyboardEvent) => {
+    if (e.key !== 'Escape' || e.nativeEvent.isComposing) return
+    e.preventDefault()
+    if (thread.inFlight) void stop(chatId)
+  }
+
   return (
     <div
+      // Focusable, so Esc after a click on plain text still lands in here.
+      tabIndex={-1}
       style={qqStyles.root}
+      onKeyDown={onEscape}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      <div style={qqStyles.hint}>
-        Read-only side-thread. Answers use this chat's content as context but never
-        modify the chat or its files.
+      <div style={{ ...panel.header, padding: '8px 14px' }}>
+        <div style={{ ...panel.subtitle, marginTop: 0 }}>Read only · never changes the chat or its files</div>
       </div>
-      <div ref={listRef} style={qqStyles.list}>
+      <div ref={listRef} tabIndex={-1} style={qqStyles.list}>
         {thread.messages.length === 0 && (
-          <div style={qqStyles.empty}>Ask a quick question...</div>
+          <div style={qqStyles.empty}>Ask about this chat or its code. Nothing gets changed.</div>
         )}
         {thread.messages.map(m => (
           <div key={m.id} style={m.role === 'user' ? qqStyles.userMsg : qqStyles.asstMsg}>
@@ -239,7 +254,7 @@ export const QuickQuestionView: React.FC<Props> = ({ chatId, inputRef }) => {
             ref={inputRef}
             style={qqStyles.textarea}
             value={draft}
-            placeholder={isDragging ? 'Drop to attach…' : 'Ask a quick question...'}
+            placeholder={isDragging ? 'Drop to attach…' : 'Ask a quick question… (↵ to send)'}
             onChange={e => setDraft(e.target.value)}
             onKeyDown={onKey}
             onPaste={handlePaste}
@@ -275,13 +290,12 @@ export const QuickQuestionView: React.FC<Props> = ({ chatId, inputRef }) => {
 }
 
 const qqStyles: Record<string, React.CSSProperties> = {
-  root: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 },
-  hint: { color: C.fg3, fontSize: 11, fontStyle: 'italic', padding: '0 0 8px' },
-  list: { flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10, minHeight: 0 },
-  empty: { color: C.fg3, fontSize: 12, fontStyle: 'italic', padding: '12px 0' },
-  userMsg: { alignSelf: 'flex-end', maxWidth: '90%', background: C.surface3, border: `1px solid ${C.border2}`, borderRadius: 8, padding: '6px 8px' },
-  userText: { color: C.fg, fontSize: 12, whiteSpace: 'pre-wrap' },
-  asstMsg: { alignSelf: 'flex-start', maxWidth: '100%', fontSize: 12, color: C.fg2, minWidth: 0 },
+  root: { outline: 'none', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: C.surface },
+  list: { outline: 'none', flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 12, minHeight: 0, padding: '12px 14px 8px' },
+  empty: { color: C.fg3, fontSize: 13, lineHeight: 1.5 },
+  userMsg: { alignSelf: 'flex-end', maxWidth: '88%', background: C.userBg, borderRadius: 12, padding: '8px 12px' },
+  userText: { color: C.onUser, fontSize: 13, lineHeight: 1.5, whiteSpace: 'pre-wrap' },
+  asstMsg: { alignSelf: 'flex-start', maxWidth: '100%', fontSize: 13, lineHeight: 1.55, color: C.fg, minWidth: 0 },
   errText: { color: C.dangerFg ?? '#e66', fontSize: 12, whiteSpace: 'pre-wrap' },
   activity: { fontSize: 12, padding: '2px 0' },
 
@@ -294,7 +308,7 @@ const qqStyles: Record<string, React.CSSProperties> = {
   },
   msgAttName: { color: C.fg2, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
 
-  uploadError: { color: C.dangerFg ?? '#e66', fontSize: 12, padding: '4px 2px' },
+  uploadError: { color: C.dangerFg ?? '#e66', fontSize: 12, padding: '4px 14px' },
 
   pendingRow: { display: 'flex', flexWrap: 'wrap', gap: 8, padding: '8px 8px 4px' },
   pendingImageWrap: { position: 'relative', width: 48, height: 48, borderRadius: 8, overflow: 'hidden', border: `1px solid ${C.border2}` },
@@ -317,24 +331,24 @@ const qqStyles: Record<string, React.CSSProperties> = {
   // Single bordered box wrapping the input row, mirroring ChatTab's composer so
   // the attach button, textarea, and send button align on one baseline.
   composer: {
-    marginTop: 8, background: C.surface3, border: `1px solid ${C.border2}`,
-    borderRadius: 12, display: 'flex', flexDirection: 'column', overflow: 'hidden',
+    margin: '8px 14px 10px', flexShrink: 0, background: C.surface2, border: `1px solid ${C.border2}`,
+    borderRadius: 10, display: 'flex', flexDirection: 'column', overflow: 'hidden',
   },
   composerDragging: { borderColor: C.accent },
-  composerRow: { display: 'flex', gap: 6, alignItems: 'flex-end', padding: 6 },
+  composerRow: { display: 'flex', gap: 6, alignItems: 'flex-end', padding: 4 },
   attachBtn: {
-    width: 36, height: 36, borderRadius: 8, border: 'none', background: 'transparent',
+    width: 28, height: 28, borderRadius: 6, border: 'none', background: 'transparent',
     display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, cursor: 'pointer',
     transition: 'background 0.15s',
   },
   textarea: {
     flex: 1, resize: 'none', background: 'transparent', color: C.fg,
-    border: 'none', borderRadius: 8, padding: '10px 6px 8px', outline: 'none',
+    border: 'none', padding: '4px 4px', outline: 'none',
     fontSize: 13, fontFamily: 'inherit', lineHeight: 1.5, maxHeight: 120, overflowY: 'auto',
     boxSizing: 'border-box',
   },
   sendBtn: {
-    width: 36, height: 36, borderRadius: 8, border: 'none',
+    width: 28, height: 28, borderRadius: 14, border: 'none',
     display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, transition: 'background 0.15s',
   },
 }

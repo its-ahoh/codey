@@ -31,9 +31,10 @@ export const OverlayWindow: React.FC<Props> = ({
 }) => {
   useEffect(() => {
     if (!onDismiss) return
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onDismiss() }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); onDismiss() } }
+    // At the document: the chat's own Esc, at the window, means "stop".
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
   }, [onDismiss])
 
   return (

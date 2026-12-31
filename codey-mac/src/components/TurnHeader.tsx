@@ -199,7 +199,7 @@ const FallbackWarning: React.FC<{
       onBlur={e => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOpen(false)
       }}
-      onKeyDown={e => { if (e.key === 'Escape') setOpen(false) }}
+      onKeyDown={e => { if (e.key === 'Escape' && open) { e.preventDefault(); setOpen(false) } }}
     >
       <span
         tabIndex={0}

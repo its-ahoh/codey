@@ -18,4 +18,13 @@ describe('chat task for a message', () => {
     expect(chatTaskForMessage(chat, 'Hello', { taskId: null })).toBeUndefined();
     expect(() => chatTaskForMessage(chat, 'Continue', { taskId: 'foreign' })).toThrow('does not belong');
   });
+  it('never follows the last message into a thread', () => {
+    const threaded: Chat = { ...chat, tasks: [...chat.tasks!, { id: 'th', title: 'Side question', anchorMessageId: 'm1', createdAt: 1, updatedAt: 1 }],
+      messages: [...chat.messages, { id: 'm3', role: 'user', taskId: 'th', content: 'Why?', timestamp: 3 }] };
+    // No route (the main composer, any channel): carry on outside the thread.
+    expect(chatTaskForMessage(threaded, 'Continue', undefined)).toBe('icon');
+    expect(chatTaskForMessage({ ...threaded, tasks: [threaded.tasks![2]], messages: [{ id: 'g', role: 'user', content: 'Hi', timestamp: 1 }, threaded.messages[2]] }, 'Continue', undefined)).toBeUndefined();
+    // Asked for by name, it is still reachable.
+    expect(chatTaskForMessage(threaded, 'More', { taskId: 'th' })).toBe('th');
+  });
 });

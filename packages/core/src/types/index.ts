@@ -305,6 +305,9 @@ export interface AgentRequest {
    * the UI, because the user may switch chats while the watcher is active.
    */
   browserChatId?: string;
+  /** The thread of that chat this turn runs in, when it runs in one, so the
+   *  deferred work continues there and not in the main conversation. */
+  browserThreadId?: string;
   /**
    * MCP servers to expose to this agent turn. Populated by AgentFactory from
    * enabled plugins; each adapter serializes the record into its CLI's native
@@ -325,6 +328,12 @@ export interface StatusUpdate {
   message: string;
   input?: Record<string, unknown>;
   output?: string;
+  /** The agent's own id for the call, on both its start and its end, so two
+   *  calls of one tool running at once are told apart. Absent when the agent
+   *  gives none. */
+  callId?: string;
+  /** Set on a tool_end whose call did not succeed. */
+  failed?: boolean;
   /** Set on 'checklist' updates only. */
   checklist?: ChecklistItem[];
   /** tool_end of a file edit, when the agent reports what the file held
@@ -467,6 +476,17 @@ export interface AideSettings {
   model?: string;
 }
 
+// Thread configuration — which agent + model run a chat's side threads.
+// A thread is a quick side question, so a smaller model is a reasonable pick.
+// Unset means a thread runs on whatever its main chat runs on.
+export interface ThreadSettings {
+  /** Coding agent for threads. Defaults to the main chat's agent. */
+  agent?: CodingAgent;
+  /** Model name (must exist in the global model catalog). Defaults to the
+   *  main chat's model, or to `agent`'s own default when `agent` differs. */
+  model?: string;
+}
+
 // Context configuration
 export interface ContextSettings {
   /** Conversation lifetime in minutes. History is no longer bounded by turn
@@ -505,6 +525,8 @@ export interface GatewayConfig {
   advisor?: AdvisorSettings;
   /** Aide (lightweight housekeeping LLM) settings. */
   aide?: AideSettings;
+  /** Side-thread agent + model. Unset means "same as the main chat". */
+  threads?: ThreadSettings;
 }
 
 export * from './chat';

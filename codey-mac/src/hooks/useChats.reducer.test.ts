@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { reducer, shouldAdoptExternalTurn, type State } from './useChats'
+import { chatPermissions, reducer, shouldAdoptExternalTurn, type State } from './useChats'
 import { readyDeliveries } from './messageQueue'
 import type { Chat } from '../types'
 
@@ -494,4 +494,185 @@ describe('queued turns keep one transcript row per message across refreshes', ()
       expect(state.chats.c1.messages).toHaveLength(4)
     })
   }
+})
+
+describe('a thread and the main chat running side by side', () => {
+  const user = (id: string, taskId?: string) => ({ id, role: 'user' as const, content: id, timestamp: 1, isComplete: true, ...(taskId ? { taskId } : {}) })
+  const threaded = (): State => ({
+    ...emptyState(),
+    chats: { c1: makeChat({ tasks: [{ id: 't1', title: 'Why?', anchorMessageId: 'u1', createdAt: 1, updatedAt: 1 }], checklist: [{ id: 'k', text: 'main plan', status: 'pending' }] as any }) },
+    order: ['c1'], selectedChatId: 'c1',
+  })
+  const bothRunning = (): State => {
+    let s = reducer(threaded(), { type: 'startSend', chatId: 'c1', userMessage: user('m-u'), assistantMessageId: 'm-a' })
+    s = reducer(s, { type: 'startSend', chatId: 'c1', threadId: 't1', userMessage: user('t-u', 't1'), assistantMessageId: 't-a' })
+    return s
+  }
+
+  it('tracks one turn per conversation and routes tokens to the right reply', () => {
+    let s = reducer(threaded(), { type: 'startSend', chatId: 'c1', threadId: 't1', userMessage: user('t-u', 't1'), assistantMessageId: 't-a' })
+    // A thread's prompt leaves the main chat's task list alone.
+    expect(s.chats.c1.checklist).toHaveLength(1)
+    s = reducer(s, { type: 'startSend', chatId: 'c1', userMessage: user('m-u'), assistantMessageId: 'm-a' })
+    expect(Object.keys(s.inFlight).sort()).toEqual(['c1', 'c1#t1'])
+    s = reducer(s, { type: 'streamToken', chatId: 'c1', threadId: 't1', token: 'thread says' })
+    s = reducer(s, { type: 'streamToken', chatId: 'c1', token: 'main says' })
+    const content = (id: string) => s.chats.c1.messages.find(m => m.id === id)!.content
+    expect(content('t-a')).toBe('thread says')
+    expect(content('m-a')).toBe('main says')
+    expect(s.chats.c1.messages.find(m => m.id === 't-a')!.taskId).toBe('t1')
+  })
+
+  it('finishing or stopping one leaves the other running', () => {
+    let s = reducer(bothRunning(), { type: 'completeSend', chatId: 'c1', threadId: 't1', assistantMessageId: 't-a', content: 'done' })
+    expect(Object.keys(s.inFlight)).toEqual(['c1'])
+    s = reducer(bothRunning(), { type: 'stoppedSend', chatId: 'c1', threadId: 't1', text: 'thread prompt' })
+    expect(Object.keys(s.inFlight)).toEqual(['c1'])
+    // The stopped prompt goes back to the thread's composer, not the main one.
+    expect(s.pendingRestores).toEqual({ 'c1#t1': 'thread prompt' })
+    expect(s.chats.c1.messages.map(m => m.id)).toEqual(['u1', 'm-u', 'm-a'])
+    s = reducer(bothRunning(), { type: 'errorSend', chatId: 'c1', assistantMessageId: 'm-a', error: 'boom' })
+    expect(Object.keys(s.inFlight)).toEqual(['c1#t1'])
+  })
+
+  it('queues, pauses and drains each conversation on its own', () => {
+    let s = bothRunning()
+    s = reducer(s, { type: 'enqueueMessage', chatId: 'c1', threadId: 't1', message: { id: 'q-t', text: 'thread next' } })
+    s = reducer(s, { type: 'enqueueMessage', chatId: 'c1', message: { id: 'q-m', text: 'main next' } })
+    expect(readyDeliveries(s.queuedMessages, s.inFlight, new Set(), s.pausedQueues)).toEqual([])
+    // The thread finishes first: only its queue moves.
+    s = reducer(s, { type: 'completeSend', chatId: 'c1', threadId: 't1', assistantMessageId: 't-a', content: 'done' })
+    expect(readyDeliveries(s.queuedMessages, s.inFlight, new Set(), s.pausedQueues).map(d => d.chatId)).toEqual(['c1#t1'])
+    // Stopping the main chat pauses the main queue and nothing else.
+    s = reducer(s, { type: 'stoppedSend', chatId: 'c1', text: 'main prompt' })
+    expect(s.pausedQueues).toEqual({ c1: true })
+    expect(readyDeliveries(s.queuedMessages, s.inFlight, new Set(), s.pausedQueues).map(d => d.chatId)).toEqual(['c1#t1'])
+    s = reducer(s, { type: 'dequeueMessage', chatId: 'c1', threadId: 't1' })
+    expect(s.queuedMessages).toEqual({ c1: [{ id: 'q-m', text: 'main next' }] })
+  })
+
+  it('keeps a permission request with the conversation that raised it', () => {
+    let s = reducer(bothRunning(), { type: 'permissionRequest', chatId: 'c1', threadId: 't1', toolNames: ['Bash'] })
+    expect(s.pendingPermissions).toEqual({ 'c1#t1': ['Bash'] })
+    s = reducer(s, { type: 'dismissPermission', chatId: 'c1' })
+    expect(s.pendingPermissions).toEqual({ 'c1#t1': ['Bash'] })
+    s = reducer(s, { type: 'dismissPermission', chatId: 'c1', threadId: 't1' })
+    expect(s.pendingPermissions).toEqual({})
+  })
+
+  it('keeps local replies when the chat is refreshed while only a thread runs', () => {
+    let s = reducer(threaded(), { type: 'startSend', chatId: 'c1', threadId: 't1', userMessage: user('t-u', 't1'), assistantMessageId: 't-a' })
+    s = reducer(s, { type: 'upsert', chat: makeChat({ tasks: s.chats.c1.tasks }) })
+    expect(s.chats.c1.messages.map(m => m.id)).toEqual(['u1', 't-u', 't-a'])
+  })
+
+  it('adopts a thread turn it did not start under the thread, with the thread\'s own prompt', () => {
+    const chat = makeChat({
+      tasks: [{ id: 't1', title: 'Why?', anchorMessageId: 'u1', createdAt: 1, updatedAt: 1 }],
+      messages: [user('u1'), user('t-u', 't1'), user('m-u')],
+    })
+    const s = reducer(emptyState(), { type: 'adoptInFlight', chat, assistantMessageId: 'x', threadId: 't1' })
+    expect(s.inFlight).toMatchObject({ 'c1#t1': { userMessageId: 't-u' } })
+    expect(s.chats.c1.messages.at(-1)).toMatchObject({ id: 'x', taskId: 't1' })
+    // And a main turn picks the main chat's last prompt, not the thread's.
+    const main = reducer(emptyState(), { type: 'adoptInFlight', chat: { ...chat, messages: [user('u1'), user('m-u'), user('t-u', 't1')] }, assistantMessageId: 'y' })
+    expect(main.inFlight).toMatchObject({ c1: { userMessageId: 'm-u' } })
+  })
+
+  it('drops everything waiting for a thread when the thread is deleted, and a whole chat\'s when the chat is', () => {
+    let s = reducer(threaded(), { type: 'enqueueMessage', chatId: 'c1', threadId: 't1', message: { id: 'q-t', text: 'thread next' } })
+    s = reducer(s, { type: 'enqueueMessage', chatId: 'c1', message: { id: 'q-m', text: 'main next' } })
+    const afterThread = reducer(s, { type: 'threadRemoved', chat: makeChat(), threadId: 't1' })
+    expect(Object.keys(afterThread.queuedMessages)).toEqual(['c1'])
+    expect(afterThread.chats.c1.tasks).toBeUndefined()
+    const afterChat = reducer(s, { type: 'remove', chatId: 'c1' })
+    expect(afterChat.queuedMessages).toEqual({})
+  })
+})
+
+describe('a server copy arriving while one conversation runs', () => {
+  const row = (id: string, role: 'user' | 'assistant', taskId?: string) => ({ id, role, content: id, timestamp: 1, isComplete: true, ...(taskId ? { taskId } : {}) })
+  const tasks = [{ id: 't1', title: 'Why?', anchorMessageId: 'u1', createdAt: 1, updatedAt: 1 }]
+  const server = (...rows: ReturnType<typeof row>[]) => makeChat({ tasks, messages: [row('u1', 'user'), ...rows] })
+  const sideRunning = (): State => reducer(reducer({ ...emptyState(), chats: { c1: server() }, order: ['c1'], selectedChatId: 'c1' },
+    { type: 'startSend', chatId: 'c1', threadId: 't1', userMessage: row('t-u', 'user', 't1'), assistantMessageId: 't-a' }),
+  { type: 'streamToken', chatId: 'c1', threadId: 't1', token: 'half' })
+  const ids = (s: State) => s.chats.c1.messages.map(m => m.id)
+
+  it('keeps the thread\'s live reply when a channel starts a main turn, and shows each reply once', () => {
+    let s = reducer(sideRunning(), { type: 'adoptInFlight', chat: server(row('t-u', 'user', 't1'), row('tg', 'user')), assistantMessageId: 'local' })
+    expect(ids(s)).toEqual(['u1', 't-u', 'tg', 't-a', 'local'])
+    expect(s.chats.c1.messages.find(m => m.id === 't-a')!.content).toBe('half')
+    s = reducer(s, { type: 'completeSend', chatId: 'c1', assistantMessageId: 'local', content: 'reply' })
+    // The server knows that reply under its own id.
+    s = reducer(s, { type: 'upsert', chat: server(row('t-u', 'user', 't1'), row('tg', 'user'), row('srv', 'assistant')) })
+    expect(ids(s)).toEqual(['u1', 't-u', 'tg', 'srv', 't-a'])
+  })
+  it('puts an error whose row is gone in its own conversation', () => {
+    const s = reducer({ ...sideRunning(), chats: { c1: server() } }, { type: 'errorSend', chatId: 'c1', threadId: 't1', assistantMessageId: 't-a', error: 'boom' })
+    expect(s.chats.c1.messages.at(-1)).toMatchObject({ content: 'boom', taskId: 't1' })
+  })
+  it('ends only the conversation whose work moved to a group', () => {
+    let s = reducer(sideRunning(), { type: 'startSend', chatId: 'c1', userMessage: row('m-u', 'user'), assistantMessageId: 'm-a' })
+    s = reducer(s, { type: 'chatRedirect', threadId: 't1', chat: server(), target: makeChat({ id: 'group' }) })
+    expect(Object.keys(s.inFlight)).toEqual(['c1'])
+    expect(ids(s)).toEqual(['u1', 'm-u', 'm-a'])
+  })
+  it('finds a permission request of any conversation', () => {
+    expect(chatPermissions({ 'c1#t1': ['Bash'], c1: ['Write'], c10: ['Read'] }, 'c1')).toEqual(['Bash', 'Write'])
+    expect(chatPermissions({ c10: ['Read'] }, 'c1')).toBeUndefined()
+  })
+})
+
+it('does not adopt a turn from a question that was only closed', () => {
+  const event = (status: string) => ({ type: 'bot_interaction', chatId: 'c1', message: { botInteraction: { status } } }) as any
+  expect(shouldAdoptExternalTurn(event('cancelled'), false, false)).toBe(false)
+  expect(shouldAdoptExternalTurn(event('pending'), false, false)).toBe(true)
+})
+
+describe('the team waiting for an answer', () => {
+  const pending = { askingBot: 'ben', question: 'Color?' } as any
+  const running = (threadId?: string): State => reducer({
+    ...emptyState(), order: ['c1'],
+    chats: { c1: makeChat({ tasks: [{ id: 't1', title: 'Why?', anchorMessageId: 'u1', createdAt: 1, updatedAt: 1 }] }) },
+  }, { type: 'startSend', chatId: 'c1', threadId, userMessage: { id: 'u', role: 'user', content: 'x', timestamp: 1, isComplete: true, taskId: threadId }, assistantMessageId: 'a' })
+  const done = (s: State, threadId: string | undefined, pendingTeam?: any) =>
+    reducer(s, { type: 'completeSend', chatId: 'c1', threadId, assistantMessageId: 'a', content: '', pendingTeam })
+
+  it('shows up when its turn ends and goes when the answered turn ends', () => {
+    let s = done(running(), undefined, pending)
+    expect(s.chats.c1.pendingTeam).toEqual(pending)
+    // An event that does not say leaves it alone.
+    expect(done(s, undefined).chats.c1.pendingTeam).toEqual(pending)
+    s = done(s, undefined, null)
+    expect(s.chats.c1.pendingTeam).toBeUndefined()
+  })
+  it('belongs to the thread when a thread asked, and a stop or an error clears it', () => {
+    const asked = done(running('t1'), 't1', pending)
+    expect(asked.chats.c1.pendingTeam).toBeUndefined()
+    expect(asked.chats.c1.tasks![0].pendingTeam).toEqual(pending)
+    const again = reducer(asked, { type: 'startSend', chatId: 'c1', threadId: 't1', userMessage: { id: 'u9', role: 'user', content: 'x', timestamp: 1, isComplete: true, taskId: 't1' }, assistantMessageId: 'a9' })
+    expect(reducer(again, { type: 'stoppedSend', chatId: 'c1', threadId: 't1', text: 'x', pendingTeam: null }).chats.c1.tasks![0].pendingTeam).toBeUndefined()
+    expect(reducer(again, { type: 'errorSend', chatId: 'c1', threadId: 't1', assistantMessageId: 'a9', error: 'x', pendingTeam: null }).chats.c1.tasks![0].pendingTeam).toBeUndefined()
+  })
+})
+
+describe('a team in a thread beside a running main turn', () => {
+  it('replaces the thread\'s placeholder and leaves the main reply streaming', () => {
+    const running = (): State => ({
+      ...emptyState(), order: ['c1'],
+      chats: { c1: makeChat({ messages: [
+        { id: 'main-reply', role: 'assistant', content: 'half', timestamp: 1, isComplete: false },
+        { id: 'thread-reply', role: 'assistant', content: '', timestamp: 2, isComplete: false, taskId: 't1' },
+      ] }) },
+      inFlight: {
+        c1: { assistantMessageId: 'main-reply', userMessageId: 'u1', agentStatus: 'writing' },
+        'c1#t1': { assistantMessageId: 'thread-reply', userMessageId: 'u2', agentStatus: 'thinking' },
+      },
+    })
+    const ids = (s: State) => s.chats.c1.messages.map(m => m.id)
+    expect(ids(reducer(running(), { type: 'teamStart', threadId: 't1', taskId: 't1', chatId: 'c1', teamTurnId: 'tt', teamName: 'r', mode: 'auto', bots: [{ messageId: 'b1', step: 1, bot: 'r' }] }))).toEqual(['main-reply', 'b1'])
+    expect(ids(reducer(running(), { type: 'botStart', threadId: 't1', taskId: 't1', chatId: 'c1', teamTurnId: 'tt', messageId: 'b1', step: 1, bot: 'r' }))).toEqual(['main-reply', 'b1'])
+    expect(ids(reducer(running(), { type: 'teamFinal', threadId: 't1', chatId: 'c1', message: { id: 'f', role: 'assistant', content: 'done', timestamp: 3, teamFinal: true, teamTurnId: 'tt', taskId: 't1' } as any }))).toEqual(['main-reply', 'f'])
+  })
 })

@@ -78,6 +78,7 @@ export function addCodeyBrowserTools(
       ...(browserReady ? { CODEY_BROWSER_PLUGIN_ENABLED: '1' } : {}),
       ...(chromeReady ? { CODEY_CHROME_COMPANION_PLUGIN_ENABLED: '1' } : {}),
       ...(request.browserChatId ? { CODEY_BROWSER_CHAT_ID: request.browserChatId } : {}),
+      ...(request.browserChatId && request.browserThreadId ? { CODEY_BROWSER_THREAD_ID: request.browserThreadId } : {}),
     },
   };
 }

@@ -10,6 +10,7 @@ const socketPath = process.env.CODEY_BROWSER_SOCKET
 const browserToken = process.env.CODEY_BROWSER_TOKEN
 const chromeToken = process.env.CODEY_CHROME_COMPANION_TOKEN
 const chatId = process.env.CODEY_BROWSER_CHAT_ID
+const threadId = process.env.CODEY_BROWSER_THREAD_ID
 const browserPluginEnabled = process.env.CODEY_BROWSER_PLUGIN_ENABLED === '1'
 const chromeCompanionPluginEnabled = process.env.CODEY_CHROME_COMPANION_PLUGIN_ENABLED === '1'
 
@@ -247,7 +248,7 @@ async function main() {
       if (!chatId) throw new Error('Login waiting is only available from a Codey chat')
       const seconds = rest[0] === undefined ? 300 : Number(rest[0])
       if (!Number.isFinite(seconds) || seconds <= 0) throw new Error('wait-login timeout must be a positive number of seconds')
-      value = await request('POST', '/wait-login', { chatId, timeoutMs: Math.round(seconds * 1000) })
+      value = await request('POST', '/wait-login', { chatId, threadId, timeoutMs: Math.round(seconds * 1000) })
       break
     }
     case 'submit': value = await request('POST', '/submit', { ref: rest[0] }); break

@@ -150,6 +150,10 @@ contextBridge.exposeInMainWorld('codey', {
     get: () => ipcRenderer.invoke('aide:get'),
     set: (updates: { agent?: string; model?: string }) => ipcRenderer.invoke('aide:set', updates),
   },
+  threadSettings: {
+    get: () => ipcRenderer.invoke('threads:get'),
+    set: (updates: { agent?: string; model?: string }) => ipcRenderer.invoke('threads:set', updates),
+  },
   plugins: {
     list: () => ipcRenderer.invoke('plugins:list'),
     install: (id: string, force?: boolean) => ipcRenderer.invoke('plugins:install', id, force),
@@ -271,9 +275,12 @@ contextBridge.exposeInMainWorld('codey', {
     inviteBots: (chatId: string, title: string, members: string[], context: string) => ipcRenderer.invoke('chats:invite-bots', chatId, title, members, context),
     createBotGroup: (title: string, members: string[]) => ipcRenderer.invoke('chats:create-bot-group', title, members),
     createTask: (chatId: string, title: string) => ipcRenderer.invoke('chats:create-task', chatId, title),
+    createThread: (chatId: string, anchorMessageId: string, title: string) => ipcRenderer.invoke('chats:create-thread', chatId, anchorMessageId, title),
     send: (payload: { chatId: string; text: string; messageIds?: import('@codey/core').ChatTurnMessageIds; attachments?: any[]; taskRoute?: import('@codey/core').ChatTaskRoute }) =>
       ipcRenderer.invoke('chats:send', payload),
-    stop: (chatId: string) => ipcRenderer.invoke('chats:stop', chatId),
+    renameThread: (chatId: string, threadId: string, title: string) => ipcRenderer.invoke('chats:rename-thread', chatId, threadId, title),
+    deleteThread: (chatId: string, threadId: string) => ipcRenderer.invoke('chats:delete-thread', chatId, threadId),
+    stop: (chatId: string, threadId?: string) => ipcRenderer.invoke('chats:stop', chatId, threadId),
     onResume: (handler: () => void) => {
       const listener = () => handler()
       ipcRenderer.on('chats:resume', listener)
@@ -348,7 +355,7 @@ contextBridge.exposeInMainWorld('codey', {
     },
   },
   notify: {
-    onOpenChat: (handler: (msg: { chatId: string }) => void) => {
+    onOpenChat: (handler: (msg: { chatId: string; threadId?: string }) => void) => {
       const listener = (_e: Electron.IpcRendererEvent, msg: any) => handler(msg)
       ipcRenderer.on('notify:openChat', listener)
       return () => ipcRenderer.removeListener('notify:openChat', listener)

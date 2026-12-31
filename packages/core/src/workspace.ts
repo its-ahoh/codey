@@ -505,17 +505,20 @@ export class WorkspaceManager {
   }
 
   getTeam(name: string): TeamConfig | undefined {
-    for (const [key, value] of this.teams) {
-      if (key.toLowerCase() === name.toLowerCase()) return value;
-    }
-    return undefined;
+    // Read from the library each time: it can be edited in Settings at any
+    // moment, and a cached copy would run a team the old way until a restart.
+    const lib = this.globalTeamsProvider() || {};
+    const key = Object.keys(lib).find(k => k.toLowerCase() === name.toLowerCase());
+    return key ? this.normalizeTeam(key, lib[key]) ?? undefined : undefined;
   }
 
   getTeamNames(): string[] {
+    this.resolveTeamsFromGlobal();
     return Array.from(this.teams.keys());
   }
 
   listTeams(): string {
+    this.resolveTeamsFromGlobal();
     if (this.teams.size === 0) return 'No teams defined yet.';
     return Array.from(this.teams.entries())
       .map(([name, t]) => {

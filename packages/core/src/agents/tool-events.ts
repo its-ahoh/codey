@@ -65,6 +65,11 @@ export interface ObservedToolEvent {
   output?: unknown;
 }
 
+/** Adapters pass the tool name as the key when the CLI gave no id. */
+function callIdOf(event: ObservedToolEvent): { callId?: string } {
+  return event.key && event.key !== event.tool ? { callId: event.key } : {};
+}
+
 /** Collects a run's tool activity into the shapes the rest of the gateway
  *  expects. `states` carries normalized 'running'/'done' statuses so
  *  ContextManager.extractMeta can pair them without knowing any CLI's dialect. */
@@ -100,6 +105,8 @@ export class ToolCallCollector {
       type: 'tool_end',
       tool: event.tool,
       message: isFailureStatus(event.status) ? `${event.tool} failed` : event.tool,
+      ...callIdOf(event),
+      ...(isFailureStatus(event.status) ? { failed: true } : {}),
       ...(output !== undefined ? { output: output.slice(0, 500) } : {}),
     });
   }
@@ -111,6 +118,7 @@ export class ToolCallCollector {
       type: 'tool_start',
       tool: event.tool,
       message: summary ? `${event.tool}(${summary})` : event.tool,
+      ...callIdOf(event),
       ...(event.input ? { input: event.input } : {}),
     });
   }

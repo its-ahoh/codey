@@ -15,10 +15,13 @@ export function composerPlaceholder(opts: {
   coreFailed: boolean
   isGatewayRunning: boolean
   isSending: boolean
+  /** The composer is writing into a thread, not the main chat. */
+  inThread?: boolean
 }): string {
   if (opts.coreFailed) return 'Core offline — relaunch to continue'
   if (!opts.isGatewayRunning) return 'Start gateway to chat'
   // While a turn runs the composer stays live: what you type is queued and
   // sent as soon as the agent finishes, so say so instead of "Sending…".
-  return opts.isSending ? 'Queue the next message… (↵ to queue)' : 'Message Codey… (↵ to send)'
+  if (opts.isSending) return 'Queue the next message… (↵ to queue)'
+  return opts.inThread ? 'Reply in this thread… (↵ to send)' : 'Message Codey… (↵ to send)'
 }
