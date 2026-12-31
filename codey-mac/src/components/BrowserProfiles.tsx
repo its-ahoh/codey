@@ -405,8 +405,6 @@ function buttonStyle(compact: boolean): React.CSSProperties {
 }
 
 const styles: Record<string, React.CSSProperties> = {
-  defaultChoice: { display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap', padding: '5px 8px', borderRadius: 8, border: `1px solid ${C.border}`, background: C.surface, color: C.fg2, cursor: 'pointer', fontSize: 12 },
-  defaultChoiceActive: { borderColor: C.accent, background: C.accentDim, color: C.accent },
   syncBox: { display: 'flex', flexDirection: 'column', gap: 8, padding: '7px 8px', borderRadius: 8, background: C.surface2, border: `1px solid ${C.border}` },
   syncRow: { display: 'flex', alignItems: 'center', gap: 10 },
   syncCopy: { flex: 1, minWidth: 0, color: C.fg2, fontSize: 12, lineHeight: 1.45 },

@@ -26,7 +26,7 @@ import { FilesPanel, changedFileCount } from './FilesPanel'
 import { QuickQuestionView } from './QuickQuestionView'
 import { useQuickQuestion } from '../hooks/useQuickQuestion'
 import { parseTeamMessage } from './teamMessageFormat'
-import { groupMessages, isLatestChatMessage } from './teamGroup'
+import { groupMessages } from './teamGroup'
 import { InlineRenameTitle } from './InlineRenameTitle'
 import { renameBotChat } from './renameBotChat'
 import { BotAvatar } from './BotAvatar'
@@ -38,7 +38,6 @@ import { onTeamsChanged } from './teamsChanged'
 import { formatHeadline, normalizeTool, ToolDetail, hasDetail } from './toolFormat'
 import { defaultThinkingExpanded } from './thinkingState'
 import { getThinkingToggles, rememberThinkingToggle } from './thinkingToggles'
-import { formatTokens } from './turnHeaderModel'
 import {
   TurnHeader, MESSAGE_ROW_INSET, TURN_TEXT_PADDING, TURN_TEXT_INSET,
   USER_BUBBLE_PADDING_X,
@@ -77,12 +76,16 @@ import { useVoiceTurn } from '../hooks/useVoiceTurn'
 import { VoiceMeter } from './VoiceMeter'
 import { ChatMessageNavigator, navigationItemsFor } from './ChatMessageNavigator'
 import { EffortLevelLabel, EffortSlider } from './EffortSlider'
+import { flushSync } from 'react-dom'
+import { fmtTime } from './clockTime'
+import { useLatestActions } from '../hooks/useLatestActions'
 import { ThreadChips } from './ChatThreads'
 import { ThreadPanel } from './ThreadPanel'
 import { branchMessages, canStartThread, resolveThreadView, threadInfos, threadViewForMessage, type ThreadInfo, type ThreadView } from './threadModel'
 import { chatTurnKey, threadExecution } from '../../../packages/core/src/chat-tasks'
 
 const NO_QUEUED: QueuedMessage[] = []
+const NO_MESSAGES: ChatMessage[] = []
 
 const EDITOR_LOGOS: Partial<Record<string, string>> = {
   vscode: vscodeLogo,
@@ -126,8 +129,6 @@ const ArrowDownIcon: React.FC<{ color: string }> = ({ color }) => (
   </svg>
 )
 
-const fmtTime = (ts: number) =>
-  new Date(ts).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
 
 interface PermissionCardProps {
   toolNames: string[]
@@ -230,14 +231,6 @@ const FileIcon: React.FC<{ color: string; size?: number }> = ({ color, size = 14
 const FolderIcon: React.FC<{ color: string; size?: number }> = ({ color, size = 14 }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
     <path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z" />
-  </svg>
-)
-
-const PanelRightIcon: React.FC<{ color: string; size?: number; filled?: boolean }> = ({ color, size = 14, filled }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
-    <rect x="3" y="3" width="18" height="18" rx="2" />
-    <line x1="15" y1="3" x2="15" y2="21" />
-    {filled && <rect x="15" y="3" width="6" height="18" rx="0" fill={color} stroke="none" />}
   </svg>
 )
 
@@ -454,6 +447,508 @@ const TeamMessage: React.FC<{
 // rounding error don't break the follow.
 const BOTTOM_STICK_PX = 24
 
+const NO_CHOICES: string[] = []
+/** Enough to fill the tallest window. */
+const FIRST_ROWS = 30
+const ROWS_PER_STEP = 40
+
+/** What a row can ask of the chat. The functions never change identity (see
+ *  `useLatestActions`), so they never make a row draw again. */
+interface RowActions {
+  select: (msg: ChatMessage) => void
+  setThinking: (messageId: string, open: boolean) => void
+  askAgentAboutFallback: (detail: string, fallback: { from: string; to: string }) => void
+  setEditDraft: (text: string) => void
+  cancelEdit: () => void
+  startEdit: (msg: ChatMessage) => void
+  saveEdit: (msg: ChatMessage) => Promise<void>
+  copyMessage: (msg: ChatMessage) => Promise<void>
+  resendMessage: (text: string, attachments?: FileAttachment[], taskId?: string) => Promise<void>
+  rerunUserMessage: (userMessageId: string) => void
+  undoFromMessage: (msg: ChatMessage) => Promise<void>
+  redoFromMessage: (msg: ChatMessage) => Promise<void>
+  openThread: (view: ThreadView | null) => void
+  preview: (attachment: FileAttachment) => void
+  setExpandedSteps: React.Dispatch<React.SetStateAction<Set<string>>>
+  folderChanged: (dir: string) => void
+  setMultiChoice: React.Dispatch<React.SetStateAction<string[]>>
+  answer: (msg: ChatMessage, text: string) => void
+  permission: (allow: boolean) => Promise<void>
+}
+
+interface RowProps {
+  msg: ChatMessage
+  chatId: string
+  workspaceName: string
+  workingDir?: string
+  isolated: boolean
+  bots: BotDto[]
+  /** A bot reply's turn is the one running now. */
+  memberActive: boolean
+  /** The last message of the chat. */
+  isNewest: boolean
+  /** The newest message while the main turn runs. */
+  live: boolean
+  isSelected: boolean
+  isEditing: boolean
+  editDraft: string
+  undone: boolean
+  canRedo: boolean
+  canResend: boolean
+  copied: boolean
+  thinkingToggle: boolean | undefined
+  offerThread: boolean
+  threadOpenHere: boolean
+  anchoredThreads: ThreadInfo[] | undefined
+  /** Set only on a row that has threads. */
+  runningThreads: ReadonlySet<string> | undefined
+  askingThreads: ReadonlySet<string> | undefined
+  expandedSteps: Set<string>
+  /** The next three matter to the newest row only; the rest get constants. */
+  busy: boolean
+  multiChoice: string[]
+  permissionTools: string[] | undefined
+  /** The conversation, for the cards of a failed turn. */
+  cardMessages: ChatMessage[]
+  act: RowActions
+}
+
+/**
+ * One message of the transcript. Memoized on plain values, so typing, a tick of
+ * the clock or a streamed word draws the rows it changes and no others. A new
+ * thing a row shows has to come in as a prop here, never through a closure.
+ */
+const TranscriptRow = React.memo(function TranscriptRow({
+  msg, chatId, workspaceName, workingDir, isolated, bots, memberActive, isNewest, live, isSelected, isEditing, editDraft,
+  undone, canRedo, canResend, copied, thinkingToggle, offerThread, threadOpenHere, anchoredThreads, runningThreads,
+  askingThreads, expandedSteps, busy, multiChoice, permissionTools, cardMessages, act,
+}: RowProps) {
+  // Reveals a user's footer or an assistant turn's agent/model identity
+  // without giving either feature a narrower hit area.
+  const [hovered, setHovered] = useState(false)
+  const isBotMessage = !!msg.bot && !msg.builtinMember && !msg.teamFinal
+  const member = isBotMessage ? bots.find(w => w.name.toLowerCase() === msg.bot!.toLowerCase()) : undefined
+  const memberState = botAvatarState(msg, memberActive)
+  const isUser = msg.role === 'user'
+  return (
+    <div data-chat-navigation-id={msg.id}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onDoubleClick={isUser ? undefined : () => act.select(msg)}
+      style={{
+        display: 'flex', flexDirection: 'column',
+        alignItems: isUser ? 'flex-end' : 'flex-start',
+        marginBottom: isUser ? 4 : 20,
+        cursor: isUser ? 'default' : 'pointer',
+        paddingLeft: !isUser ? MESSAGE_ROW_INSET : 0,
+        transform: isSelected ? 'translateY(-3px)' : 'translateY(0)',
+        transition: 'transform 0.18s ease, opacity 0.18s ease',
+        opacity: undone ? 0.5 : 1,
+      }}
+    >
+      <div style={isUser ? {
+        minWidth: 0, maxWidth: 'min(84%, 88ch)', padding: `10px ${USER_BUBBLE_PADDING_X}px`,
+        borderRadius: 14,
+        background: C.userBg,
+        color: C.onUser, fontSize: 14, lineHeight: 1.55,
+        overflowWrap: 'anywhere', wordBreak: 'break-word',
+      } : {
+        // The bubble marks "what the user said". An assistant reply
+        // reads as a document, in the transcript's centered column.
+        minWidth: 0, width: '100%', maxWidth: '100%',
+        // Padding on all four sides so the selected highlight reads as a
+        // card rather than a rectangle cut through the text. It is
+        // unconditional — applying it only when selected would shift the
+        // whole reply the moment you click it.
+        padding: `8px ${TURN_TEXT_PADDING}px 6px`,
+        // A neutral tint: selecting a turn is a quiet state, so it does not
+        // spend the accent, which is kept for the next action.
+        borderRadius: 8,
+        background: isSelected ? C.surface2 : 'transparent',
+        // The reply a thread is open on is marked on its left edge, so
+        // the panel beside the chat visibly belongs to it.
+        boxShadow: threadOpenHere ? `inset 2px 0 0 ${C.accent}` : undefined,
+        // fontSize/lineHeight stay compact: non-Markdown children
+        // inherit them. Roomy applies inside <Markdown layout="roomy">.
+        color: C.fg, fontSize: 14, lineHeight: 1.55,
+        overflowWrap: 'anywhere', wordBreak: 'break-word',
+        transition: 'border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease',
+      }}>
+        {/* Aide, Advisor and the team final answer read like a plain
+            Codey reply: no member header at all. Only real bots
+            get a name and an avatar, folded into TurnHeader's own row
+            so the name sits directly above the reply instead of on a
+            separate row with a gap under it. */}
+        {!isUser && (() => {
+          const thinking = msg.thinking?.trim() ?? ''
+          // Keyed off the in-flight turn rather than msg.isComplete:
+          // messages persisted before isComplete existed would
+          // otherwise lose their rule and timestamp for good.
+          const streaming = isBotMessage ? memberActive && msg.botStatus !== 'done' && msg.botStatus !== 'failed' : live
+          const expanded = thinkingToggle
+            ?? defaultThinkingExpanded({
+              hasAnswer: !!msg.content.trim(),
+              isComplete: msg.isComplete ?? false,
+            })
+          const setThinkingExpanded = (next: boolean) => act.setThinking(msg.id, next)
+          return (
+            <>
+              <TurnHeader
+                msg={msg}
+                hasThinking={!!thinking}
+                turnComplete={!streaming}
+                expanded={expanded}
+                onToggle={() => setThinkingExpanded(!expanded)}
+                onAskAgentAboutFallback={act.askAgentAboutFallback}
+                leftAvatar={isBotMessage ? (
+                  <BotAvatar name={msg.bot!} config={member?.config.avatar} state={memberState} />
+                ) : undefined}
+                leftLabel={isBotMessage ? <strong>{member?.config.displayName || msg.bot}</strong> : undefined}
+                messageHovered={hovered}
+              />
+              {!!thinking && expanded && (
+                <div style={styles.thinkingWrap}>
+                  <div style={{ ...styles.thinkingBody, marginLeft: 0, marginBottom: 0, paddingBottom: 40 }}>{thinking}</div>
+                  <div style={styles.thinkingFade}>
+                    <button
+                      type="button"
+                      style={styles.thinkingFadeBtn}
+                      onClick={() => setThinkingExpanded(false)}
+                    >
+                      Hide thinking ▲
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          )
+        })()}
+        {!isUser && (isBotMessage ? memberActive && memberState === 'working' : live) && (
+          <LiveActivity toolCalls={msg.toolCalls} />
+        )}
+        {!msg.authRequired && !msg.folderMissing && (msg.content || (!isUser && msg.userQuestion?.question)) && (() => {
+          if (isUser) {
+            if (isEditing) return (
+              <div style={styles.msgEditBox}>
+                <textarea
+                  autoFocus
+                  value={editDraft}
+                  onChange={e => act.setEditDraft(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Escape') { e.preventDefault(); act.cancelEdit() }
+                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void act.saveEdit(msg) }
+                  }}
+                  rows={Math.min(12, Math.max(2, editDraft.split('\n').length))}
+                  style={styles.msgEditArea}
+                />
+                <div style={styles.msgEditActions}>
+                  <button style={styles.msgEditCancel} onClick={() => act.cancelEdit()}>Cancel</button>
+                  <button
+                    style={{ ...styles.msgEditSave, opacity: canResend && editDraft.trim() ? 1 : 0.5 }}
+                    disabled={!canResend || !editDraft.trim()}
+                    onClick={() => { void act.saveEdit(msg) }}
+                    title="Send the edited message (⌘↵)"
+                  >Save & send</button>
+                </div>
+              </div>
+            )
+            return <UserMessageContent content={msg.content} />
+          }
+          const raw = msg.content || msg.userQuestion?.question || ''
+          // A bot reply is an ordinary assistant reply. The only
+          // thing it does not share with one is the marker protocol,
+          // which is whiteboard bookkeeping rather than prose.
+          const text = isBotMessage ? (splitWhiteboardMarkers(raw).stripped || '…') : raw
+          const parsed = isBotMessage || msg.builtinMember || msg.teamFinal ? null : parseTeamMessage(text)
+          const isStreaming = isBotMessage
+            ? memberActive && msg.botStatus !== 'done' && msg.botStatus !== 'failed'
+            : live
+          if (!parsed) return (
+            <div>
+              <Markdown variant="assistant" layout="roomy">{text}</Markdown>
+              {/* Cards wait for the stream to settle — a half-typed
+                  URL would fetch a page the reply never meant. */}
+              {!isStreaming && <LinkPreviewCards text={text} />}
+            </div>
+          )
+          return (
+            <TeamMessage
+              bots={bots}
+              messageId={msg.id}
+              parsed={parsed}
+              isStreaming={isStreaming}
+              isComplete={msg.isComplete ?? false}
+              thinkingByStep={msg.thinkingByStep}
+              expanded={expandedSteps}
+              setExpanded={act.setExpandedSteps}
+            />
+          )
+        })()}
+        {!isUser && msg.botFailureReason && msg.botFailureReason !== msg.content && <div role="alert" style={{ color: C.red }}>{msg.botFailureReason}</div>}
+        {isUser && msg.attachments && msg.attachments.length > 0 && (
+          <div style={styles.attachmentsContainer}>
+            {msg.attachments.map(att => {
+              const isImage = att.mimeType.startsWith('image/')
+              const open = () => act.preview(att)
+              if (isImage) {
+                return (
+                  <img
+                    key={att.id}
+                    src={assetUrl(att.path)}
+                    alt={att.name}
+                    title={att.name}
+                    style={styles.attachmentImage}
+                    onClick={open}
+                  />
+                )
+              }
+              return (
+                <div key={att.id} style={styles.attachmentFileChip} onClick={open} title={`${att.name} · ${formatBytes(att.size)}`}>
+                  <div style={styles.attachmentFileIcon}><FileIcon color={C.onUser} /></div>
+                  <div style={styles.attachmentFileMeta}>
+                    <span style={styles.attachmentFileName}>{att.name}</span>
+                    <span style={styles.attachmentFileSize}>{formatBytes(att.size)}</span>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+      {msg.botInteraction && <BotInteractionCard chatId={chatId} message={msg} />}
+      {/* Signed out: the card stands in for the raw error, which stays one click away. */}
+      {/* Folder gone: the card offers to repoint the workspace instead of the raw error. */}
+      {msg.folderMissing && !msg.authRequired && (
+        <FolderMissingCard
+          workspaceName={workspaceName}
+          message={msg}
+          messages={cardMessages}
+          busy={!canResend}
+          onRerun={act.rerunUserMessage}
+          onFolderChanged={act.folderChanged}
+        />
+      )}
+      {msg.authRequired && (
+        <AgentSignInCard
+          chatId={chatId}
+          cwd={workingDir}
+          message={msg}
+          messages={cardMessages}
+          busy={!canResend}
+          onRerun={act.rerunUserMessage}
+        />
+      )}
+      {msg.role === 'assistant'
+        && isNewest
+        && msg.userQuestion
+        && msg.userQuestion.options.length > 0
+        && (
+          msg.userQuestion.multiSelect ? (
+            <div style={styles.choiceRow} onDoubleClick={e => e.stopPropagation()}>
+              {msg.userQuestion.options.map((opt, i) => {
+                const picked = multiChoice.includes(opt.label)
+                return (
+                  <button
+                    key={i}
+                    style={{
+                      ...styles.choiceButton,
+                      ...(picked ? styles.choiceButtonPicked : null),
+                    }}
+                    disabled={busy}
+                    onClick={() => act.setMultiChoice(prev =>
+                      prev.includes(opt.label)
+                        ? prev.filter(l => l !== opt.label)
+                        : [...prev, opt.label]
+                    )}
+                  >
+                    <span style={styles.choiceLabel}>
+                      <span style={styles.choiceCheck}>{picked ? '☑' : '☐'}</span>
+                      {opt.label}
+                    </span>
+                    {opt.description && <span style={styles.choiceDesc}>{opt.description}</span>}
+                  </button>
+                )
+              })}
+              <button
+                style={{
+                  ...styles.choiceSubmit,
+                  opacity: multiChoice.length === 0 ? 0.5 : 1,
+                  cursor: multiChoice.length === 0 ? 'default' : 'pointer',
+                }}
+                disabled={busy || multiChoice.length === 0}
+                onClick={() => { act.answer(msg, multiChoice.join(', ')) }}
+              >
+                Submit{multiChoice.length > 0 ? ` (${multiChoice.length})` : ''}
+              </button>
+            </div>
+          ) : (
+            <div style={styles.choiceRow} onDoubleClick={e => e.stopPropagation()}>
+              {msg.userQuestion.options.map((opt, i) => (
+                <button
+                  key={i}
+                  style={styles.choiceButton}
+                  disabled={busy}
+                  onClick={() => { act.answer(msg, opt.label) }}
+                >
+                  <span style={styles.choiceLabel}>{opt.label}</span>
+                  {opt.description && <span style={styles.choiceDesc}>{opt.description}</span>}
+                </button>
+              ))}
+            </div>
+          )
+        )
+      }
+      {msg.role === 'assistant'
+        && !msg.userQuestion
+        && msg.choices
+        && msg.choices.length > 0
+        && isNewest
+        && (
+          <div style={styles.choiceRow}>
+            {msg.choices.map((label, i) => (
+              <button
+                key={i}
+                style={styles.choiceButton}
+                disabled={busy}
+                onClick={() => { act.answer(msg, label) }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )
+      }
+      {msg.role === 'assistant'
+        && isNewest
+        && permissionTools
+        && (
+          <PermissionCard
+            toolNames={permissionTools}
+            onAllow={() => act.permission(true)}
+            onDeny={() => act.permission(false)}
+          />
+        )
+      }
+      {/* Model, fallback, tokens and duration now live in TurnHeader.
+          The timestamp stays here so it does not compete with the
+          turn's identity for the reader's attention. */}
+      {/* The timestamp records when the turn landed, so it waits until
+          the turn has landed. */}
+      {!(!isUser && live) && (
+      <div
+        style={{
+          ...styles.tsLabel,
+          // A user turn is right-aligned, so its timestamp lines up on
+          // the bubble's right text edge; an assistant turn is
+          // left-aligned, so its timestamp lines up on the left. The
+          // footer sits inside the message row, which already carries
+          // MESSAGE_ROW_INSET, so only the remainder is needed there.
+          paddingLeft: isUser ? 0 : TURN_TEXT_INSET - MESSAGE_ROW_INSET,
+          paddingRight: isUser ? USER_BUBBLE_PADDING_X : 0,
+          ...(isUser ? null : { justifyContent: 'flex-start' as const, gap: 12 }),
+          // A user footer is revealed on hover. It stays in the layout
+          // at zero opacity so hovering never nudges the transcript.
+          ...(isUser ? {
+            // Pinned to the bubble's right text edge: actions first,
+            // timestamp last, so the row ends where the bubble ends.
+            justifyContent: 'flex-end' as const,
+            opacity: hovered || isEditing ? 1 : 0,
+            pointerEvents: (hovered || isEditing ? 'auto' : 'none') as React.CSSProperties['pointerEvents'],
+            transition: 'opacity 0.12s ease',
+          } : null),
+        }}
+      >
+        {isUser && !isEditing && (
+          <div style={styles.msgActions}>
+            <button
+              style={styles.msgActionBtn}
+              onClick={() => { void act.copyMessage(msg) }}
+              title="Copy message"
+              aria-label="Copy message"
+            >
+              <UIIcon name={copied ? 'check' : 'copy'} size={13} color={C.fg3} />
+            </button>
+            <button
+              style={{ ...styles.msgActionBtn, opacity: canResend ? 1 : 0.4, cursor: canResend ? 'pointer' : 'default' }}
+              disabled={!canResend}
+              onClick={() => { void act.resendMessage(msg.content, msg.attachments, msg.taskId) }}
+              title={canResend ? 'Send this message again' : 'Wait for the current turn to finish'}
+              aria-label="Retry message"
+            >
+              <UIIcon name="refresh" size={13} color={C.fg3} />
+            </button>
+            {(isolated
+              ? msg.checkpoint && !msg.checkpoint.undone
+              // Shared checkout: only turns with a complete file record.
+              : msg.turnFiles && !msg.undone) && (
+              <button
+                style={{ ...styles.msgActionBtn, opacity: canResend ? 1 : 0.4, cursor: canResend ? 'pointer' : 'default' }}
+                disabled={!canResend}
+                onClick={() => { void act.undoFromMessage(msg) }}
+                title={canResend ? 'Undo the file changes from this turn on' : 'Wait for the current turn to finish'}
+                aria-label="Undo file changes from this turn"
+              >
+                <UIIcon name="undo" size={13} color={C.fg3} />
+              </button>
+            )}
+            <button
+              style={{ ...styles.msgActionBtn, opacity: canResend ? 1 : 0.4, cursor: canResend ? 'pointer' : 'default' }}
+              disabled={!canResend}
+              onClick={() => act.startEdit(msg)}
+              title={canResend ? 'Edit and send again' : 'Wait for the current turn to finish'}
+              aria-label="Edit message"
+            >
+              <UIIcon name="edit" size={13} color={C.fg3} />
+            </button>
+          </div>
+        )}
+        <span>{fmtTime(msg.timestamp)}</span>
+        {offerThread && (
+          <button
+            style={{
+              ...styles.threadStartBtn,
+              // Always offered on the newest reply, where a side
+              // question is most likely; on hover everywhere else. It
+              // keeps its place either way so nothing shifts.
+              opacity: hovered || isNewest ? 1 : 0,
+              pointerEvents: (hovered || isNewest ? 'auto' : 'none') as React.CSSProperties['pointerEvents'],
+            }}
+            onClick={e => { e.stopPropagation(); act.openThread({ kind: 'draft', anchorMessageId: msg.id }) }}
+            onDoubleClick={e => e.stopPropagation()}
+            title="Ask about this reply in a side thread, in the right panel. The main chat stays as it is. Double-clicking the reply does the same."
+          >
+            <UIIcon name="thread" size={13} />
+            <span>Reply in thread</span>
+          </button>
+        )}
+      </div>
+      )}
+      {anchoredThreads && (
+        <div style={{ paddingLeft: TURN_TEXT_INSET - MESSAGE_ROW_INSET, alignSelf: 'stretch' }}>
+          <ThreadChips
+            threads={anchoredThreads}
+            running={runningThreads!}
+            asking={askingThreads}
+            onOpen={threadId => act.openThread({ kind: 'thread', threadId })}
+          />
+        </div>
+      )}
+      {isUser && canRedo && (
+        <div style={styles.undoneChip}>
+          <UIIcon name="undo" size={12} color={C.fg3} />
+          <span>Files undone from here</span>
+          <button
+            style={{ ...styles.undoneRedoBtn, opacity: canResend ? 1 : 0.4, cursor: canResend ? 'pointer' : 'default' }}
+            disabled={!canResend}
+            onClick={() => { void act.redoFromMessage(msg) }}
+            title="Bring the file changes back"
+          >Redo</button>
+        </div>
+      )}
+    </div>
+  )
+})
+
 export const ChatTab: React.FC<Props> = (props) => {
   const { state } = useChats()
   const chat = state.chats[props.chatId]
@@ -645,9 +1140,6 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
     return () => { stale = true }
   }, [isGatewayRunning, runSettingsOpen])
   const [followLatest, setFollowLatest] = useState(true)
-  // Shared message hover state reveals a user's footer or an assistant turn's
-  // agent/model identity without giving either feature a narrower hit area.
-  const [hoveredMsgId, setHoveredMsgId] = useState<string | null>(null)
   // The message being edited in place, plus its working text. Saving sends the
   // edited text as a fresh turn; the original stays in the transcript.
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null)
@@ -977,6 +1469,21 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
   }, [isGatewayRunning, configVersion])
   const lastMsg = chat?.messages?.[chat.messages.length - 1]
   const renderItems = useMemo(() => groupMessages(chat?.messages ?? []), [chat?.messages])
+  // Opening a long chat draws its end first, which is where it opens, and adds
+  // the rest above in small steps that a key press or a click can come between.
+  const [mountedRows, setMountedRows] = useState(FIRST_ROWS)
+  const allMounted = mountedRows >= renderItems.length
+  useEffect(() => {
+    if (allMounted) return
+    const timer = setTimeout(() => React.startTransition(() => setMountedRows(n => n + ROWS_PER_STEP < renderItems.length ? n + ROWS_PER_STEP : Infinity)), 0)
+    return () => clearTimeout(timer)
+  }, [allMounted, mountedRows, renderItems.length])
+  /** Everything the running main turn has said: its rows are the active ones. */
+  const runningTurnIds = useMemo(() => {
+    if (!flight) return undefined
+    const start = chat.messages.findIndex(m => m.id === flight.userMessageId) + 1
+    return new Set(chat.messages.slice(start).map(m => m.id))
+  }, [flight?.userMessageId, chat.messages])
   // Messages of undone turns are dimmed. The first user message of each undo
   // carries the Redo chip (one undo can cover several turns).
   const { undoneIds, redoAnchors } = useMemo(() => {
@@ -1012,7 +1519,7 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
   // Cheap stand-in for "the rendered conversation changed": switching chats,
   // a new message, or a streaming reply growing. Find-in-chat re-scans on it,
   // because its highlight ranges point at text nodes React may have replaced.
-  const findRevision = `${chatId}:${chat?.messages?.length ?? 0}:${lastMsg?.id ?? ''}:${lastMsg?.content?.length ?? 0}`
+  const findRevision = `${Math.min(mountedRows, renderItems.length)}:${chatId}:${chat?.messages?.length ?? 0}:${lastMsg?.id ?? ''}:${lastMsg?.content?.length ?? 0}`
   // A fresh prompt clears any pending multi-select picks from a prior question.
   useEffect(() => { setMultiChoice([]) }, [chatId, lastMsg?.id])
 
@@ -1884,6 +2391,7 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
     return onThreadRequest(open)
   }, [chatId])
   const showInChat = (messageId: string) => {
+    if (!allMounted) flushSync(() => setMountedRows(Infinity))
     messagesRef.current
       ?.querySelector(`[data-chat-navigation-id="${CSS.escape(messageId)}"]`)
       ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -1930,6 +2438,79 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
     setEditingMsgId(null)
     await resendMessage(text, msg.attachments, msg.taskId)
   }
+  const rowActions = useLatestActions<RowActions>({
+    select: msg => {
+      setSelectedTurnIdState(msg.id)
+      setFollowLatest(msg.id === latestAssistantId)
+      // Double-clicking a reply opens the right panel on its thread: the one it
+      // already has, or a new one ready to type in. A reply that cannot branch
+      // (a team turn, one still streaming) only becomes the selected turn.
+      const view = threadViewForMessage(fullChat, msg)
+      if (view) openThread(view)
+    },
+    setThinking: (messageId, open) => {
+      rememberThinkingToggle(messageId, open)
+      setThinkingToggles(p => ({ ...p, [messageId]: open }))
+    },
+    askAgentAboutFallback: (detail, fallback) => { void askAgentAboutFallback(detail, fallback) },
+    setEditDraft,
+    cancelEdit: () => setEditingMsgId(null),
+    startEdit, saveEdit, copyMessage, resendMessage, rerunUserMessage, undoFromMessage, redoFromMessage, openThread,
+    preview: setPreviewAttachment,
+    setExpandedSteps,
+    folderChanged: dir => { if (!chat.botChat) setWorkspaceDir(dir) },
+    setMultiChoice,
+    answer: (msg, text) => { void sendMessage(chat.id, text, undefined, turnIdentity, { taskId: msg.taskId ?? null }) },
+    permission: allow => resolvePermission(chatId, allow),
+  })
+  // Kept whole between draws, so typing in the composer never walks the rows.
+  const { workspaceName, executionMode, messages: chatMessages } = chat
+  const mainPermissions = state.pendingPermissions[chatId]
+  const transcript = useMemo(() => renderItems.slice(-mountedRows).map(({ message: msg }) => {
+    const isNewest = msg === lastMsg
+    const anchoredThreads = threadsByAnchor.get(msg.id)
+    const isEditing = msg.role === 'user' && editingMsgId === msg.id
+    return (
+      <TranscriptRow
+        key={msg.id}
+        msg={msg}
+        chatId={chatId}
+        workspaceName={workspaceName}
+        workingDir={workingDir}
+        isolated={executionMode === 'isolated-worktree'}
+        bots={bots}
+        memberActive={!!flight && (msg.teamTurnId ? !!runningTurnIds?.has(msg.id) : isNewest)}
+        isNewest={isNewest}
+        live={!!flight && isNewest}
+        isSelected={msg.role !== 'user' && msg.id === selectedTurnId && turnPageOpen}
+        isEditing={isEditing}
+        editDraft={isEditing ? editDraft : ''}
+        undone={undoneIds.has(msg.id)}
+        canRedo={redoAnchors.has(msg.id)}
+        canResend={canResend}
+        copied={copiedMsgId === msg.id}
+        thinkingToggle={thinkingToggles[msg.id]}
+        offerThread={!isEditing && canStartThread(fullChat, msg)}
+        // The thread on screen in the right panel branched from this reply.
+        threadOpenHere={threadPanelOpen && !!threadView && (threadView.kind === 'draft'
+          ? threadView.anchorMessageId === msg.id
+          : !!anchoredThreads?.some(t => t.id === threadView.threadId))}
+        anchoredThreads={anchoredThreads}
+        runningThreads={anchoredThreads && runningThreads}
+        askingThreads={anchoredThreads && askingThreads}
+        expandedSteps={expandedSteps}
+        busy={isNewest && isSending}
+        multiChoice={isNewest ? multiChoice : NO_CHOICES}
+        permissionTools={isNewest ? mainPermissions : undefined}
+        cardMessages={msg.authRequired || msg.folderMissing ? chatMessages : NO_MESSAGES}
+        act={rowActions}
+      />
+    )
+  }), [
+    renderItems, mountedRows, lastMsg, chatMessages, chatId, workspaceName, workingDir, executionMode, bots, flight, isSending, runningTurnIds,
+    selectedTurnId, turnPageOpen, editingMsgId, editDraft, undoneIds, redoAnchors, canResend, copiedMsgId, thinkingToggles,
+    fullChat, threadsByAnchor, threadPanelOpen, threadView, runningThreads, askingThreads, expandedSteps, multiChoice, mainPermissions, rowActions,
+  ])
   // Three layers when the agent gave us its task list: what it is on, the tool
   // it is running right now, and how far through it is — a bare "Editing…"
   // withholds information we already have in hand.
@@ -2186,455 +2767,7 @@ const ChatTabView: React.FC<Props & BranchProps> = ({
             containerRef={messagesRef}
             revision={findRevision}
           />
-          {renderItems.map((item) => {
-          const msg = item.message
-          const isBotMessage = !!msg.bot && !msg.builtinMember && !msg.teamFinal
-          const member = isBotMessage ? bots.find(w => w.name.toLowerCase() === msg.bot!.toLowerCase()) : undefined
-          const memberActive = !!flight && (msg.teamTurnId
-            ? chat.messages.slice(chat.messages.findIndex(m => m.id === flight.userMessageId) + 1).some(m => m.id === msg.id)
-            : msg === lastMsg)
-          const memberState = botAvatarState(msg, memberActive)
-          const isUser = msg.role === 'user'
-          const isSelected = !isUser && msg.id === selectedTurnId && turnPageOpen
-          const isEditing = isUser && editingMsgId === msg.id
-          const anchoredThreads = threadsByAnchor.get(msg.id)
-          const offerThread = !isEditing && canStartThread(fullChat, msg)
-          // The thread on screen in the right panel branched from this reply.
-          const threadOpenHere = threadPanelOpen && !!threadView && (threadView.kind === 'draft'
-            ? threadView.anchorMessageId === msg.id
-            : !!anchoredThreads?.some(t => t.id === threadView.threadId))
-          return (
-            <div key={msg.id} data-chat-navigation-id={msg.id}
-              onMouseEnter={() => setHoveredMsgId(msg.id)}
-              onMouseLeave={() => setHoveredMsgId(id => (id === msg.id ? null : id))}
-              onDoubleClick={isUser ? undefined : () => {
-                setSelectedTurnIdState(msg.id)
-                setFollowLatest(msg.id === latestAssistantId)
-                // Double-clicking a reply opens the right panel on its thread:
-                // the one it already has, or a new one ready to type in. A
-                // reply that cannot branch (a team turn, one still streaming)
-                // only becomes the selected turn, as before.
-                const view = threadViewForMessage(fullChat, msg)
-                if (view) openThread(view)
-              }}
-              style={{
-                display: 'flex', flexDirection: 'column',
-                alignItems: isUser ? 'flex-end' : 'flex-start',
-                marginBottom: isUser ? 4 : 20,
-                cursor: isUser ? 'default' : 'pointer',
-                paddingLeft: !isUser ? MESSAGE_ROW_INSET : 0,
-                transform: isSelected ? 'translateY(-3px)' : 'translateY(0)',
-                transition: 'transform 0.18s ease, opacity 0.18s ease',
-                opacity: undoneIds.has(msg.id) ? 0.5 : 1,
-              }}
-            >
-              <div style={isUser ? {
-                minWidth: 0, maxWidth: 'min(84%, 88ch)', padding: `10px ${USER_BUBBLE_PADDING_X}px`,
-                borderRadius: 14,
-                background: C.userBg,
-                color: C.onUser, fontSize: 14, lineHeight: 1.55,
-                overflowWrap: 'anywhere', wordBreak: 'break-word',
-              } : {
-                // The bubble marks "what the user said". An assistant reply
-                // reads as a document, in the transcript's centered column.
-                minWidth: 0, width: '100%', maxWidth: '100%',
-                // Padding on all four sides so the selected highlight reads as a
-                // card rather than a rectangle cut through the text. It is
-                // unconditional — applying it only when selected would shift the
-                // whole reply the moment you click it.
-                padding: `8px ${TURN_TEXT_PADDING}px 6px`,
-                // A neutral tint: selecting a turn is a quiet state, so it does not
-                // spend the accent, which is kept for the next action.
-                borderRadius: 8,
-                background: isSelected ? C.surface2 : 'transparent',
-                // The reply a thread is open on is marked on its left edge, so
-                // the panel beside the chat visibly belongs to it.
-                boxShadow: threadOpenHere ? `inset 2px 0 0 ${C.accent}` : undefined,
-                // fontSize/lineHeight stay compact: non-Markdown children
-                // inherit them. Roomy applies inside <Markdown layout="roomy">.
-                color: C.fg, fontSize: 14, lineHeight: 1.55,
-                overflowWrap: 'anywhere', wordBreak: 'break-word',
-                transition: 'border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease',
-              }}>
-                {/* Aide, Advisor and the team final answer read like a plain
-                    Codey reply: no member header at all. Only real bots
-                    get a name and an avatar, folded into TurnHeader's own row
-                    so the name sits directly above the reply instead of on a
-                    separate row with a gap under it. */}
-                {!isUser && (() => {
-                  const thinking = msg.thinking?.trim() ?? ''
-                  // Keyed off the in-flight turn rather than msg.isComplete:
-                  // messages persisted before isComplete existed would
-                  // otherwise lose their rule and timestamp for good.
-                  const streaming = isBotMessage ? memberActive && msg.botStatus !== 'done' && msg.botStatus !== 'failed' : !!flight && msg === lastMsg
-                  const expanded = thinkingToggles[msg.id]
-                    ?? defaultThinkingExpanded({
-                      hasAnswer: !!msg.content.trim(),
-                      isComplete: msg.isComplete ?? false,
-                    })
-                  const setThinkingExpanded = (next: boolean) => {
-                    rememberThinkingToggle(msg.id, next)
-                    setThinkingToggles(p => ({ ...p, [msg.id]: next }))
-                  }
-                  return (
-                    <>
-                      <TurnHeader
-                        msg={msg}
-                        hasThinking={!!thinking}
-                        turnComplete={!streaming}
-                        expanded={expanded}
-                        onToggle={() => setThinkingExpanded(!expanded)}
-                        onAskAgentAboutFallback={(detail, fb) => { void askAgentAboutFallback(detail, fb) }}
-                        leftAvatar={isBotMessage ? (
-                          <BotAvatar name={msg.bot!} config={member?.config.avatar} state={memberState} />
-                        ) : undefined}
-                        leftLabel={isBotMessage ? <strong>{member?.config.displayName || msg.bot}</strong> : undefined}
-                        messageHovered={hoveredMsgId === msg.id}
-                      />
-                      {!!thinking && expanded && (
-                        <div style={styles.thinkingWrap}>
-                          <div style={{ ...styles.thinkingBody, marginLeft: 0, marginBottom: 0, paddingBottom: 40 }}>{thinking}</div>
-                          <div style={styles.thinkingFade}>
-                            <button
-                              type="button"
-                              style={styles.thinkingFadeBtn}
-                              onClick={() => setThinkingExpanded(false)}
-                            >
-                              Hide thinking ▲
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </>
-                  )
-                })()}
-                {!isUser && (isBotMessage ? memberActive && memberState === 'working' : !!flight && msg === lastMsg) && (
-                  <LiveActivity toolCalls={msg.toolCalls} />
-                )}
-                {!msg.authRequired && !msg.folderMissing && (msg.content || (!isUser && msg.userQuestion?.question)) && (() => {
-                  if (isUser) {
-                    if (isEditing) return (
-                      <div style={styles.msgEditBox}>
-                        <textarea
-                          autoFocus
-                          value={editDraft}
-                          onChange={e => setEditDraft(e.target.value)}
-                          onKeyDown={e => {
-                            if (e.key === 'Escape') { e.preventDefault(); setEditingMsgId(null) }
-                            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void saveEdit(msg) }
-                          }}
-                          rows={Math.min(12, Math.max(2, editDraft.split('\n').length))}
-                          style={styles.msgEditArea}
-                        />
-                        <div style={styles.msgEditActions}>
-                          <button style={styles.msgEditCancel} onClick={() => setEditingMsgId(null)}>Cancel</button>
-                          <button
-                            style={{ ...styles.msgEditSave, opacity: canResend && editDraft.trim() ? 1 : 0.5 }}
-                            disabled={!canResend || !editDraft.trim()}
-                            onClick={() => { void saveEdit(msg) }}
-                            title="Send the edited message (⌘↵)"
-                          >Save & send</button>
-                        </div>
-                      </div>
-                    )
-                    return <UserMessageContent content={msg.content} />
-                  }
-                  const raw = msg.content || msg.userQuestion?.question || ''
-                  // A bot reply is an ordinary assistant reply. The only
-                  // thing it does not share with one is the marker protocol,
-                  // which is whiteboard bookkeeping rather than prose.
-                  const text = isBotMessage ? (splitWhiteboardMarkers(raw).stripped || '…') : raw
-                  const parsed = isBotMessage || msg.builtinMember || msg.teamFinal ? null : parseTeamMessage(text)
-                  const isStreaming = isBotMessage
-                    ? memberActive && msg.botStatus !== 'done' && msg.botStatus !== 'failed'
-                    : !!flight && msg === lastMsg
-                  if (!parsed) return (
-                    <div>
-                      <Markdown variant="assistant" layout="roomy">{text}</Markdown>
-                      {/* Cards wait for the stream to settle — a half-typed
-                          URL would fetch a page the reply never meant. */}
-                      {!isStreaming && <LinkPreviewCards text={text} />}
-                    </div>
-                  )
-                  return (
-                    <TeamMessage
-                      bots={bots}
-                      messageId={msg.id}
-                      parsed={parsed}
-                      isStreaming={isStreaming}
-                      isComplete={msg.isComplete ?? false}
-                      thinkingByStep={msg.thinkingByStep}
-                      expanded={expandedSteps}
-                      setExpanded={setExpandedSteps}
-                    />
-                  )
-                })()}
-                {!isUser && msg.botFailureReason && msg.botFailureReason !== msg.content && <div role="alert" style={{ color: C.red }}>{msg.botFailureReason}</div>}
-                {isUser && msg.attachments && msg.attachments.length > 0 && (
-                  <div style={styles.attachmentsContainer}>
-                    {msg.attachments.map(att => {
-                      const isImage = att.mimeType.startsWith('image/')
-                      const open = () => setPreviewAttachment(att)
-                      if (isImage) {
-                        return (
-                          <img
-                            key={att.id}
-                            src={assetUrl(att.path)}
-                            alt={att.name}
-                            title={att.name}
-                            style={styles.attachmentImage}
-                            onClick={open}
-                          />
-                        )
-                      }
-                      return (
-                        <div key={att.id} style={styles.attachmentFileChip} onClick={open} title={`${att.name} · ${formatBytes(att.size)}`}>
-                          <div style={styles.attachmentFileIcon}><FileIcon color={C.onUser} /></div>
-                          <div style={styles.attachmentFileMeta}>
-                            <span style={styles.attachmentFileName}>{att.name}</span>
-                            <span style={styles.attachmentFileSize}>{formatBytes(att.size)}</span>
-                          </div>
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
-              </div>
-              {msg.botInteraction && <BotInteractionCard chatId={chat.id} message={msg} />}
-              {/* Signed out: the card stands in for the raw error, which stays one click away. */}
-              {/* Folder gone: the card offers to repoint the workspace instead of the raw error. */}
-              {msg.folderMissing && !msg.authRequired && (
-                <FolderMissingCard
-                  workspaceName={chat.workspaceName}
-                  message={msg}
-                  messages={chat.messages}
-                  busy={!canResend}
-                  onRerun={rerunUserMessage}
-                  onFolderChanged={dir => { if (!chat.botChat) setWorkspaceDir(dir) }}
-                />
-              )}
-              {msg.authRequired && (
-                <AgentSignInCard
-                  chatId={chat.id}
-                  cwd={workingDir}
-                  message={msg}
-                  messages={chat.messages}
-                  busy={!canResend}
-                  onRerun={rerunUserMessage}
-                />
-              )}
-              {msg.role === 'assistant'
-                && isLatestChatMessage(msg, chat.messages)
-                && chat.messages[chat.messages.length - 1]?.role !== 'user'
-                && msg.userQuestion
-                && msg.userQuestion.options.length > 0
-                && (
-                  msg.userQuestion.multiSelect ? (
-                    <div style={styles.choiceRow} onDoubleClick={e => e.stopPropagation()}>
-                      {msg.userQuestion.options.map((opt, i) => {
-                        const picked = multiChoice.includes(opt.label)
-                        return (
-                          <button
-                            key={i}
-                            style={{
-                              ...styles.choiceButton,
-                              ...(picked ? styles.choiceButtonPicked : null),
-                            }}
-                            disabled={isSending || !!flight}
-                            onClick={() => setMultiChoice(prev =>
-                              prev.includes(opt.label)
-                                ? prev.filter(l => l !== opt.label)
-                                : [...prev, opt.label]
-                            )}
-                          >
-                            <span style={styles.choiceLabel}>
-                              <span style={styles.choiceCheck}>{picked ? '☑' : '☐'}</span>
-                              {opt.label}
-                            </span>
-                            {opt.description && <span style={styles.choiceDesc}>{opt.description}</span>}
-                          </button>
-                        )
-                      })}
-                      <button
-                        style={{
-                          ...styles.choiceSubmit,
-                          opacity: multiChoice.length === 0 ? 0.5 : 1,
-                          cursor: multiChoice.length === 0 ? 'default' : 'pointer',
-                        }}
-                        disabled={isSending || !!flight || multiChoice.length === 0}
-                        onClick={() => { void sendMessage(chat.id, multiChoice.join(', '), undefined, turnIdentity, { taskId: msg.taskId ?? null }) }}
-                      >
-                        Submit{multiChoice.length > 0 ? ` (${multiChoice.length})` : ''}
-                      </button>
-                    </div>
-                  ) : (
-                    <div style={styles.choiceRow} onDoubleClick={e => e.stopPropagation()}>
-                      {msg.userQuestion.options.map((opt, i) => (
-                        <button
-                          key={i}
-                          style={styles.choiceButton}
-                          disabled={isSending || !!flight}
-                          onClick={() => { void sendMessage(chat.id, opt.label, undefined, turnIdentity, { taskId: msg.taskId ?? null }) }}
-                        >
-                          <span style={styles.choiceLabel}>{opt.label}</span>
-                          {opt.description && <span style={styles.choiceDesc}>{opt.description}</span>}
-                        </button>
-                      ))}
-                    </div>
-                  )
-                )
-              }
-              {msg.role === 'assistant'
-                && !msg.userQuestion
-                && msg.choices
-                && msg.choices.length > 0
-                && isLatestChatMessage(msg, chat.messages)
-                && chat.messages[chat.messages.length - 1]?.role !== 'user'
-                && (
-                  <div style={styles.choiceRow}>
-                    {msg.choices.map((label, i) => (
-                      <button
-                        key={i}
-                        style={styles.choiceButton}
-                        disabled={isSending || !!flight}
-                        onClick={() => { void sendMessage(chat.id, label, undefined, turnIdentity, { taskId: msg.taskId ?? null }) }}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                )
-              }
-              {msg.role === 'assistant'
-                && isLatestChatMessage(msg, chat.messages)
-                && state.pendingPermissions[chatId]
-                && (
-                  <PermissionCard
-                    toolNames={state.pendingPermissions[chatId]}
-                    onAllow={() => resolvePermission(chatId, true)}
-                    onDeny={() => resolvePermission(chatId, false)}
-                  />
-                )
-              }
-              {/* Model, fallback, tokens and duration now live in TurnHeader.
-                  The timestamp stays here so it does not compete with the
-                  turn's identity for the reader's attention. */}
-              {/* The timestamp records when the turn landed, so it waits until
-                  the turn has landed. */}
-              {!(!isUser && !!flight && msg === lastMsg) && (
-              <div
-                style={{
-                  ...styles.tsLabel,
-                  // A user turn is right-aligned, so its timestamp lines up on
-                  // the bubble's right text edge; an assistant turn is
-                  // left-aligned, so its timestamp lines up on the left. The
-                  // footer sits inside the message row, which already carries
-                  // MESSAGE_ROW_INSET, so only the remainder is needed there.
-                  paddingLeft: isUser ? 0 : TURN_TEXT_INSET - MESSAGE_ROW_INSET,
-                  paddingRight: isUser ? USER_BUBBLE_PADDING_X : 0,
-                  ...(isUser ? null : { justifyContent: 'flex-start' as const, gap: 12 }),
-                  // A user footer is revealed on hover. It stays in the layout
-                  // at zero opacity so hovering never nudges the transcript.
-                  ...(isUser ? {
-                    // Pinned to the bubble's right text edge: actions first,
-                    // timestamp last, so the row ends where the bubble ends.
-                    justifyContent: 'flex-end' as const,
-                    opacity: hoveredMsgId === msg.id || isEditing ? 1 : 0,
-                    pointerEvents: (hoveredMsgId === msg.id || isEditing ? 'auto' : 'none') as React.CSSProperties['pointerEvents'],
-                    transition: 'opacity 0.12s ease',
-                  } : null),
-                }}
-              >
-                {isUser && !isEditing && (
-                  <div style={styles.msgActions}>
-                    <button
-                      style={styles.msgActionBtn}
-                      onClick={() => { void copyMessage(msg) }}
-                      title="Copy message"
-                      aria-label="Copy message"
-                    >
-                      <UIIcon name={copiedMsgId === msg.id ? 'check' : 'copy'} size={13} color={C.fg3} />
-                    </button>
-                    <button
-                      style={{ ...styles.msgActionBtn, opacity: canResend ? 1 : 0.4, cursor: canResend ? 'pointer' : 'default' }}
-                      disabled={!canResend}
-                      onClick={() => { void resendMessage(msg.content, msg.attachments, msg.taskId) }}
-                      title={canResend ? 'Send this message again' : 'Wait for the current turn to finish'}
-                      aria-label="Retry message"
-                    >
-                      <UIIcon name="refresh" size={13} color={C.fg3} />
-                    </button>
-                    {(chat.executionMode === 'isolated-worktree'
-                      ? msg.checkpoint && !msg.checkpoint.undone
-                      // Shared checkout: only turns with a complete file record.
-                      : msg.turnFiles && !msg.undone) && (
-                      <button
-                        style={{ ...styles.msgActionBtn, opacity: canResend ? 1 : 0.4, cursor: canResend ? 'pointer' : 'default' }}
-                        disabled={!canResend}
-                        onClick={() => { void undoFromMessage(msg) }}
-                        title={canResend ? 'Undo the file changes from this turn on' : 'Wait for the current turn to finish'}
-                        aria-label="Undo file changes from this turn"
-                      >
-                        <UIIcon name="undo" size={13} color={C.fg3} />
-                      </button>
-                    )}
-                    <button
-                      style={{ ...styles.msgActionBtn, opacity: canResend ? 1 : 0.4, cursor: canResend ? 'pointer' : 'default' }}
-                      disabled={!canResend}
-                      onClick={() => startEdit(msg)}
-                      title={canResend ? 'Edit and send again' : 'Wait for the current turn to finish'}
-                      aria-label="Edit message"
-                    >
-                      <UIIcon name="edit" size={13} color={C.fg3} />
-                    </button>
-                  </div>
-                )}
-                <span>{fmtTime(msg.timestamp)}</span>
-                {offerThread && (
-                  <button
-                    style={{
-                      ...styles.threadStartBtn,
-                      // Always offered on the newest reply, where a side
-                      // question is most likely; on hover everywhere else. It
-                      // keeps its place either way so nothing shifts.
-                      opacity: hoveredMsgId === msg.id || msg === lastMsg ? 1 : 0,
-                      pointerEvents: (hoveredMsgId === msg.id || msg === lastMsg ? 'auto' : 'none') as React.CSSProperties['pointerEvents'],
-                    }}
-                    onClick={e => { e.stopPropagation(); openThread({ kind: 'draft', anchorMessageId: msg.id }) }}
-                    onDoubleClick={e => e.stopPropagation()}
-                    title="Ask about this reply in a side thread, in the right panel. The main chat stays as it is. Double-clicking the reply does the same."
-                  >
-                    <UIIcon name="thread" size={13} />
-                    <span>Reply in thread</span>
-                  </button>
-                )}
-              </div>
-              )}
-              {anchoredThreads && (
-                <div style={{ paddingLeft: TURN_TEXT_INSET - MESSAGE_ROW_INSET, alignSelf: 'stretch' }}>
-                  <ThreadChips
-                    threads={anchoredThreads}
-                    running={runningThreads}
-                    asking={askingThreads}
-                    onOpen={threadId => openThread({ kind: 'thread', threadId })}
-                  />
-                </div>
-              )}
-              {isUser && redoAnchors.has(msg.id) && (
-                <div style={styles.undoneChip}>
-                  <UIIcon name="undo" size={12} color={C.fg3} />
-                  <span>Files undone from here</span>
-                  <button
-                    style={{ ...styles.undoneRedoBtn, opacity: canResend ? 1 : 0.4, cursor: canResend ? 'pointer' : 'default' }}
-                    disabled={!canResend}
-                    onClick={() => { void redoFromMessage(msg) }}
-                    title="Bring the file changes back"
-                  >Redo</button>
-                </div>
-              )}
-            </div>
-          )
-          })}
+          {transcript}
           {statusLabel && (
             <div style={styles.typingRow}>
               <ShimmerStatus label={statusLabel} />
@@ -3361,18 +3494,6 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
   },
   workspaceTag: { color: C.fg, fontSize: 14, fontWeight: 600, minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', flexShrink: 1, display: 'inline-flex', alignItems: 'center', gap: 7 },
-  gitBadge: {
-    color: C.fg3, fontSize: 12, flexShrink: 0,
-    background: C.surface3, border: `1px solid ${C.border2}`,
-    borderRadius: 4, padding: '2px 6px',
-    fontFamily: 'SF Mono, Menlo, monospace',
-    maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const,
-  },
-  botSelect: {
-    background: C.surface3, border: `1px solid ${C.border2}`, borderRadius: 6,
-    color: C.fg2, fontSize: 12, padding: '4px 8px', outline: 'none',
-    flexShrink: 0, maxWidth: 180,
-  },
   openInWrap: { position: 'relative', flexShrink: 0 },
   openInSplit: { display: 'inline-flex', alignItems: 'stretch', height: 32 },
   openInPrimary: {
@@ -3481,14 +3602,6 @@ const styles: Record<string, React.CSSProperties> = {
     background: C.bg, color: C.fg, border: 'none',
     borderRadius: 6, padding: '3px 9px', fontSize: 12, cursor: 'pointer', fontWeight: 600,
   },
-  // modelBadge is still used by team bot messages; tsRight, tsMeta and
-  // fallbackBadge moved into TurnHeader with the metadata they styled.
-  modelBadge: {
-    color: C.fg3, background: C.surface3, border: `1px solid ${C.border2}`,
-    borderRadius: 6, padding: '1px 6px', fontSize: 11,
-    fontFamily: 'SF Mono, Menlo, monospace',
-    maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-  },
   // No border or panel fill here: the composer should read as a card floating
   // over the transcript, so this strip just matches the transcript background.
   inputContainer: { padding: '0 max(16px, calc((100% - 760px) / 2)) 16px', display: 'flex', flexDirection: 'column', gap: 6, flexShrink: 0, background: 'transparent' },
@@ -3575,7 +3688,6 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex', alignItems: 'center', justifyContent: 'center',
     flexShrink: 0, transition: 'background 0.15s',
   },
-  iconButtonPlus: { fontSize: 12, lineHeight: 1, marginLeft: 1, color: C.accent, fontWeight: 600 },
   orphanBanner: { padding: '8px 12px', background: C.warningBg, color: C.warningFg, fontSize: 12, borderTop: `1px solid ${C.border}` },
   dropOverlay: {
     position: 'absolute' as const, inset: 8, zIndex: 10,
@@ -3905,11 +4017,6 @@ const styles: Record<string, React.CSSProperties> = {
     transition: 'transform 0.15s ease', color: C.fg3, flexShrink: 0,
   },
   teamStepLabel: { color: C.fg, fontWeight: 500 },
-  teamStepPreview: {
-    color: C.fg3, fontStyle: 'italic', marginLeft: 4,
-    whiteSpace: 'nowrap' as const, overflow: 'hidden' as const, textOverflow: 'ellipsis',
-    flex: 1, minWidth: 0,
-  },
   teamStepBody: { marginTop: 4, marginLeft: 17 },
   thinkingToggle: {
     display: 'flex', alignItems: 'center', cursor: 'pointer',

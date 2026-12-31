@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Chat, ChatMessage } from '../types'
-import { branchMessages, branchOfMessage, canStartThread, resolveThreadView, threadInfos, threadTitleFor, threadViewForMessage, threadViewKey } from './threadModel'
+import { branchMessages, canStartThread, resolveThreadView, threadInfos, threadTitleFor, threadViewForMessage, threadViewKey } from './threadModel'
 
 const msg = (id: string, role: 'user' | 'assistant', taskId?: string, extra: Partial<ChatMessage> = {}): ChatMessage =>
   ({ id, role, content: `${id} text`, timestamp: 1, isComplete: true, ...(taskId ? { taskId } : {}), ...extra })
@@ -34,11 +34,6 @@ describe('branch views', () => {
     expect(resolveThreadView(chat, { kind: 'thread', threadId: 'gone' })).toBeNull()
     expect(resolveThreadView(chat, { kind: 'draft', anchorMessageId: 'gone' })).toBeNull()
     expect(resolveThreadView(chat, null)).toBeNull()
-  })
-  it('knows which branch a message is on', () => {
-    expect(branchOfMessage(chat, 't-a1')).toBe('t1')
-    expect(branchOfMessage(chat, 'a2')).toBeNull()
-    expect(branchOfMessage(chat, undefined)).toBeNull()
   })
 })
 

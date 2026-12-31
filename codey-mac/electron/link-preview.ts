@@ -229,7 +229,3 @@ export async function fetchLinkPreview(url: string): Promise<LinkPreview | null>
   cache.set(key, { at: Date.now(), preview })
   return preview
 }
-
-export function clearLinkPreviewCache(): void {
-  cache.clear()
-}

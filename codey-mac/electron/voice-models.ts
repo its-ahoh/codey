@@ -1,14 +1,4 @@
-// Pure helpers for the two on-device speech engines the CodeyVoice helper
-// can run: WhisperKit (`provider: 'local'`) and Nemotron streaming via
-// FluidAudio (`provider: 'localStreaming'`). No Electron or fs imports so it
-// is unit-testable; main.ts owns the file-system and child-process glue.
-//
-// The two engines are a *switch*, not a pair: only the selected one is ever
-// loaded, so offering both costs one model's worth of memory, not two. That
-// is why everything here asks "which on-device model is selected" rather
-// than dealing with both at once.
 
-export type VoiceProvider = 'api' | 'local' | 'localStreaming' | 'realtime'
 
 /** Streaming model ids look like `nemotron/multilingual/1120ms`. */
 export const STREAMING_MODEL_PREFIX = 'nemotron/'

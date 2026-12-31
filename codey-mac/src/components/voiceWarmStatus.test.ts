@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { formatWarmElapsed, warmBlocksPress, warmTooltip, warmShortLabel } from './voiceWarmStatus'
+import { formatWarmElapsed, warmBlocksPress, warmTooltip } from './voiceWarmStatus'
 
 describe('formatWarmElapsed', () => {
   it('stays in seconds under a minute', () => {
@@ -49,11 +49,5 @@ describe('warmBlocksPress', () => {
   it('does not block for the streaming models', () => {
     expect(warmBlocksPress('nemotron/multilingual/480ms')).toBe(false)
     expect(warmBlocksPress('nemotron/latin/960ms')).toBe(false)
-  })
-})
-
-describe('warmShortLabel', () => {
-  it('names the state and the elapsed time', () => {
-    expect(warmShortLabel(75)).toBe('Preparing model… 1m 15s')
   })
 })

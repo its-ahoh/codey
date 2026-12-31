@@ -683,11 +683,6 @@ export class ConfigManager extends EventEmitter {
     };
   }
 
-  /** Resolved default model id (the model on fallback.order[0], if any). */
-  getDefaultModel(): string {
-    return this.config.fallback.order[0]?.model ?? '';
-  }
-
   /**
    * Set the default model for `agent`. Updates the first fallback entry for
    * that agent in place, or inserts one. When the agent is the current default

@@ -10,6 +10,7 @@ import { Markdown } from './Markdown'
 import { ShimmerStatus } from './ShimmerStatus'
 import { TurnHeader } from './TurnHeader'
 import { UIIcon } from './UIIcons'
+import { fmtTime } from './clockTime'
 import { composerPlaceholder } from './coreOfflineView'
 import { getDraft, setDraft } from './chatDrafts'
 import { BotInteractionCard } from './BotInteractionCard'
@@ -46,8 +47,6 @@ interface Props {
   onShowInChat: (messageId: string) => void
 }
 
-const fmtTime = (ts: number) =>
-  new Date(ts).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
 
 const messagesLabel = (n: number) => (n === 1 ? '1 message' : `${n} messages`)
 

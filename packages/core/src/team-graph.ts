@@ -38,8 +38,6 @@ export interface TeamGraph {
   nodes: TeamGraphNode[];
   edges: TeamGraphEdge[];
 }
-
-export const DEFAULT_MAX_HOPS = 20;
 /** Default cap on consecutive self-loops for a bot node that doesn't set maxCalls. */
 export const DEFAULT_MAX_SELF_LOOP = 3;
 

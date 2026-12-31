@@ -53,6 +53,9 @@ const fakeGit = (opts: {
   return { git, calls, idFor };
 };
 
+/** The ledger without permissions: these paths are not on this disk. */
+const blobs = (recorder: WriteDiffRecorder) => recorder.turnFiles().map(({ beforeMode: _b, afterMode: _a, ...entry }) => entry);
+
 describe('countPatchLines', () => {
   it('counts +/- lines but not the file header', () => {
     expect(countPatchLines('--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-a\n+b\n+c\n')).toEqual({ added: 2, removed: 1 });
@@ -90,7 +93,7 @@ describe('WriteDiffRecorder', () => {
     const out = await rec.record(['/repo/src/a.ts'], { cleanAtStart: true });
     expect(out).toHaveLength(1);
     expect(out[0]).toMatchObject({ path: '/repo/src/a.ts', added: 2, removed: 1, blob: idFor('one\ntwo\n') });
-    expect(rec.turnFiles()).toEqual([{ path: '/repo/src/a.ts', before: idFor('one\n'), after: idFor('one\ntwo\n') }]);
+    expect(blobs(rec)).toEqual([{ path: '/repo/src/a.ts', before: idFor('one\n'), after: idFor('one\ntwo\n') }]);
     expect(out[0].patch).toContain('--- a/src/a.ts');
     expect(out[0].patch).toContain('+++ b/src/a.ts');
     expect(out[0].patch).toContain('+two');
@@ -123,7 +126,7 @@ describe('WriteDiffRecorder', () => {
     // diffed against the first call's result, not the turn's start.
     expect(second[0].patch).toContain('-two');
     expect(second[0].patch).toContain('+three');
-    expect(rec.turnFiles()).toEqual([
+    expect(blobs(rec)).toEqual([
       { path: '/repo/a.ts', before: idFor('one\n'), after: idFor('one\ntwo\nthree\n') },
     ]);
   });
@@ -137,7 +140,7 @@ describe('WriteDiffRecorder', () => {
     const stale = () => new Map([['/repo/a.ts', idFor('old\n')]]);
     const guess = new WriteDiffRecorder('/repo', git, stale());
     await guess.record(['/repo/a.ts']);
-    expect(guess.turnFiles()).toEqual([{ path: '/repo/a.ts', after: idFor('new\n') }]);
+    expect(blobs(guess)).toEqual([{ path: '/repo/a.ts', after: idFor('new\n') }]);
     const exact = new WriteDiffRecorder('/repo', git, stale());
     await exact.record(['/repo/a.ts'], { cleanAtStart: true });
     expect(exact.turnFiles()[0].before).toBe(idFor('committed\n'));
@@ -153,7 +156,7 @@ describe('WriteDiffRecorder', () => {
     await rec.primeBefore(['/repo/a.ts']);
     files['/repo/a.ts'] = 'two\n';
     await rec.record(['/repo/a.ts']);
-    expect(rec.turnFiles()).toEqual([{ path: '/repo/a.ts', after: idFor('two\n') }]);
+    expect(blobs(rec)).toEqual([{ path: '/repo/a.ts', after: idFor('two\n') }]);
   });
 
   it('leaves unchanged writes out of the ledger', async () => {
@@ -161,7 +164,7 @@ describe('WriteDiffRecorder', () => {
     const rec = new WriteDiffRecorder('/repo', git);
     await rec.primeBefore(['/repo/a.ts']);
     await rec.record(['/repo/a.ts']);
-    expect(rec.turnFiles()).toEqual([]);
+    expect(blobs(rec)).toEqual([]);
   });
 
   it('takes the agent-reported original over a tool_start snapshot that lost the race', async () => {
@@ -183,14 +186,14 @@ describe('WriteDiffRecorder', () => {
     await rec.primeContent('/repo/a.ts', 'old\n');
     const out = await rec.record(['/repo/a.ts']);
     expect(out).toHaveLength(1);
-    expect(rec.turnFiles()).toEqual([{ path: '/repo/a.ts', before: idFor('old\n'), after: idFor('new\n') }]);
+    expect(blobs(rec)).toEqual([{ path: '/repo/a.ts', before: idFor('old\n'), after: idFor('new\n') }]);
     expect(Object.keys(tmpFiles)).toHaveLength(1);
 
     // null = the call created the file.
     files['/repo/b.ts'] = 'made\n';
     await rec.primeContent('/repo/b.ts', null);
     await rec.record(['/repo/b.ts']);
-    expect(rec.turnFiles()[1]).toEqual({ path: '/repo/b.ts', before: EMPTY, after: idFor('made\n') });
+    expect(blobs(rec)[1]).toEqual({ path: '/repo/b.ts', before: EMPTY, after: idFor('made\n') });
   });
 
   it('reports itself unhealthy once marked incomplete', async () => {

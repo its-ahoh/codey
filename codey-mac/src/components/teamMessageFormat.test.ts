@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseTeamMessage, extractPreview } from './teamMessageFormat'
+import { parseTeamMessage } from './teamMessageFormat'
 
 describe('parseTeamMessage', () => {
   it('returns null for plain text', () => {
@@ -128,33 +128,5 @@ describe('parseTeamMessage', () => {
     const input = '📊 Team **Crew** results\n\n**alice**:\ndid a thing'
     const r = parseTeamMessage(input)
     expect(r!.steps).toEqual([{ step: 1, bot: 'alice', output: 'did a thing' }])
-  })
-})
-
-describe('extractPreview', () => {
-  it('returns "(no output)" for empty', () => {
-    expect(extractPreview('')).toBe('(no output)')
-    expect(extractPreview('   \n\n  ')).toBe('(no output)')
-  })
-
-  it('takes first sentence of last non-empty paragraph', () => {
-    const text = 'First paragraph here.\n\nSecond paragraph. Has two sentences.'
-    expect(extractPreview(text)).toBe('Has two sentences.')
-  })
-
-  it('handles Chinese full stop', () => {
-    const text = '中间段落\n\n结论一。结论二。' // lint-allow-non-english: Chinese fixture
-    expect(extractPreview(text)).toBe('结论一。') // lint-allow-non-english: Chinese fixture
-  })
-
-  it('returns whole paragraph when no sentence terminator', () => {
-    expect(extractPreview('just a fragment')).toBe('just a fragment')
-  })
-
-  it('truncates long previews to ~120 chars with ellipsis', () => {
-    const long = 'a'.repeat(200)
-    const out = extractPreview(long)
-    expect(out.length).toBeLessThanOrEqual(121)
-    expect(out.endsWith('…')).toBe(true)
   })
 })

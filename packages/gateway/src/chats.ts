@@ -252,6 +252,9 @@ export class ChatManager {
    */
   reload(chatId: string): Chat | undefined {
     this.ensureLoaded();
+    // Whoever changed the chat also changed its transcript, so our count of
+    // its lines says nothing any more: the next append writes it afresh.
+    this.transcriptLines.delete(chatId);
     const cached = this.cache.get(chatId);
     let candidates: string[];
     if (cached) {
@@ -782,14 +785,6 @@ export class ChatManager {
     this.persist(chat);
   }
 
-  /** Drop the list so a new turn starts without inheriting the last one. */
-  clearChecklist(chatId: string): void {
-    const chat = this.cache.get(chatId);
-    if (!chat || !chat.checklist) return;
-    delete chat.checklist;
-    this.persist(chat);
-  }
-
   /** Clear lastAskedOptions when the user sends any reply. */
   clearLastAskedOptions(chatId: string): void {
     const chat = this.cache.get(chatId);
@@ -887,12 +882,13 @@ export class ChatManager {
     const chat = this.requireChat(chatId);
     const idx = chat.messages.findIndex(m => m.id === messageId);
     if (idx < 0) return chat;
+    const before = this.transcriptLine(chat.messages[idx]);
     chat.messages[idx] = { ...chat.messages[idx], ...patch };
     chat.updatedAt = Date.now();
     this.persist(chat);
     // Team stubs are appended empty and filled here, so the sidecar's copy of
-    // this line is stale whenever the patch carries new content or identity.
-    if (patch.content !== undefined || patch.agent !== undefined || patch.model !== undefined || 'undone' in patch) {
+    // this line can be stale now.
+    if (this.transcriptLine(chat.messages[idx]) !== before) {
       this.rewriteTranscript(chat);
     }
     return chat;
@@ -912,9 +908,10 @@ export class ChatManager {
     for (const { id, patch } of patches) {
       const idx = index.get(id);
       if (idx === undefined) continue;
+      const before = this.transcriptLine(chat.messages[idx]);
       chat.messages[idx] = { ...chat.messages[idx], ...patch };
       changed = true;
-      if (patch.content !== undefined || patch.agent !== undefined || patch.model !== undefined || 'undone' in patch) transcript = true;
+      if (this.transcriptLine(chat.messages[idx]) !== before) transcript = true;
     }
     if (!changed) return chat;
     chat.updatedAt = Date.now();
