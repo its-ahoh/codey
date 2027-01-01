@@ -29,18 +29,9 @@ export type MentionEntry = MentionFile & {
   detail?: string
 }
 
-/** The namespace prefixes, in the order the menu groups them. */
-export const RESOURCE_KINDS: Exclude<MentionKind, 'file'>[] = ['bot', 'team', 'skill', 'plugin', 'mcp']
-
 /** Build a menu row for an installed capability. */
 export function resourceEntry(kind: Exclude<MentionKind, 'file'>, name: string, detail = ''): MentionEntry {
   return { path: `${kind}:${name}`, name, isDir: false, kind, detail }
-}
-
-/** The kind a resolved token belongs to, or 'file'. */
-export function mentionKindOf(path: string): MentionKind {
-  for (const kind of RESOURCE_KINDS) if (path.startsWith(`${kind}:`)) return kind
-  return 'file'
 }
 
 export type ActiveMention = {

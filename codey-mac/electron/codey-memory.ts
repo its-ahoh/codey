@@ -28,11 +28,6 @@ export function isMemoryType(value: unknown): value is MemoryType {
   return typeof value === 'string' && (MEMORY_TYPES as string[]).includes(value)
 }
 
-/** Newest first — the order a person scans a memory list in. */
-export function sortItems(items: CodeyMemoryItem[]): CodeyMemoryItem[] {
-  return [...items].sort((a, b) => b.updatedAt - a.updatedAt)
-}
-
 /**
  * A label for a hand-written entry. The store needs one for its rendered
  * view, and asking the user for a title on top of the note itself is friction.

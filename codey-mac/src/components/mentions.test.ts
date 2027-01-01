@@ -1,8 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import {
-  appendMentionContext, applyMention, filterEntries, findActiveMention, findResourceMentions,
-  mentionKindOf, resourceEntry, scoreEntry, splitMentionSegments,
-} from './mentions'
+import { appendMentionContext, applyMention, filterEntries, findActiveMention, findResourceMentions, resourceEntry, scoreEntry, splitMentionSegments } from './mentions'
 
 /** Mirror of the main-process index shape: files plus their ancestor dirs. */
 const toEntries = (paths: string[]) => {
@@ -208,12 +205,6 @@ describe('resource mentions', () => {
   const mcp = resourceEntry('mcp', 'figma', 'remote')
   const resources = [skill, plugin, mcp]
 
-  it('namespaces the token so it cannot collide with a path', () => {
-    expect(skill.path).toBe('skill:browser')
-    expect(mentionKindOf('skill:browser')).toBe('skill')
-    expect(mentionKindOf('src/app.ts')).toBe('file')
-  })
-
   it('ranks a resource by its bare name', () => {
     expect(filterEntries(resources, 'browser')[0]).toBe(skill)
   })
@@ -262,10 +253,6 @@ describe('bot mentions', () => {
   const alice = resourceEntry('bot', 'alice', 'writes the backend')
   const browser = resourceEntry('skill', 'browser', 'drives a web page')
   const resolve = (p: string) => [alice, browser].find(e => e.path === p)
-
-  it('classifies bot: tokens as the bot kind', () => {
-    expect(mentionKindOf('bot:alice')).toBe('bot')
-  })
 
   it('lists bots among resource mentions so they can be highlighted', () => {
     expect(findResourceMentions('@bot:alice use @skill:browser', resolve)).toEqual([alice, browser])

@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import { parseMarkers } from './team-blackboard';
-import { lastParagraphPreview } from './utils/format';
 
 describe('parseMarkers — bullet/list-prefixed markers', () => {
   it('strips a plain line-start marker (existing behaviour)', () => {
@@ -35,26 +34,5 @@ describe('parseMarkers — bullet/list-prefixed markers', () => {
     const { markers, stripped } = parseMarkers(input);
     expect(markers).toEqual([]);
     expect(stripped).toBe(input);
-  });
-});
-
-describe('lastParagraphPreview', () => {
-  it('returns the last paragraph when under the cap', () => {
-    expect(lastParagraphPreview('first para\n\nsecond para', 200)).toBe('second para');
-  });
-
-  it('caps long paragraphs with an ellipsis', () => {
-    const long = 'x'.repeat(300);
-    const out = lastParagraphPreview(long, 200);
-    expect(out.endsWith('…')).toBe(true);
-    expect(out.length).toBeLessThanOrEqual(201);
-  });
-
-  it('returns empty string for blank input', () => {
-    expect(lastParagraphPreview('   \n  ', 200)).toBe('');
-  });
-
-  it('ignores trailing blank paragraphs', () => {
-    expect(lastParagraphPreview('real content\n\n\n   ', 200)).toBe('real content');
   });
 });

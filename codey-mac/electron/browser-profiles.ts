@@ -42,16 +42,6 @@ export interface BrowserProfileData {
   origins: BrowserProfileStorageOrigin[]
 }
 
-export interface BrowserProfile extends BrowserProfileData {
-  name: string
-  /** User-selected visual marker shown in the browser profile switcher. */
-  avatar?: string | null
-  createdAt: number
-  updatedAt: number
-  /** The page that was showing when the profile was saved; null for imports. */
-  sourceUrl: string | null
-}
-
 /** A profile record on disk: everything about a profile except its session,
  *  which lives in the profile's partition. */
 export interface BrowserProfileMeta {
@@ -270,24 +260,6 @@ export function readProfileJson(filePath: string): BrowserProfileData {
   } catch (error) {
     throw new Error(`Invalid profile file ${filePath}: ${error instanceof Error ? error.message : String(error)}`)
   }
-}
-
-/** Does `cookie` apply to `url`? This mirrors the scope Chrome answers
- *  `cookies.getAll({ url })` with, so a profile we already hold can be asked
- *  which of its cookies a fresh export of that URL would have spoken for. */
-export function cookieMatchesUrl(cookie: BrowserProfileCookie, url: URL): boolean {
-  const host = url.hostname.toLowerCase()
-  const domain = cookie.domain.toLowerCase()
-  const domainMatches = cookie.hostOnly ? host === domain : host === domain || host.endsWith(`.${domain}`)
-  if (!domainMatches) return false
-  if (cookie.secure && url.protocol !== 'https:') return false
-  const cookiePath = cookie.path || '/'
-  if (cookiePath === '/') return true
-  const requestPath = url.pathname || '/'
-  if (!requestPath.startsWith(cookiePath)) return false
-  return requestPath.length === cookiePath.length
-    || cookiePath.endsWith('/')
-    || requestPath[cookiePath.length] === '/'
 }
 
 /** Does `site` (a registrable domain, as Chrome grouped it) cover `host`?

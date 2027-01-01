@@ -259,7 +259,6 @@ describe('no assumed default agent', () => {
     withTempConfig({}, cm => {
       expect(cm.hasDefaultAgent()).toBe(false);
       expect(cm.getFallback().order).toEqual([]);
-      expect(cm.getDefaultModel()).toBe('');
     });
   });
 

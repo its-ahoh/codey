@@ -85,6 +85,10 @@ export interface TurnFileEntry {
   path: string;
   before?: string;
   after: string;
+  /** File permissions at each end; null = there was no file. Absent on entries
+   *  saved before this was recorded, where an empty blob stands for no file. */
+  beforeMode?: number | null;
+  afterMode?: number | null;
 }
 
 export interface TeamRunSummaryEntry {

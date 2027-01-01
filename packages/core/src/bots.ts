@@ -215,10 +215,6 @@ export class BotManager {
     return Array.from(this.bots.values());
   }
 
-  getBotNames(): string[] {
-    return Array.from(this.bots.keys());
-  }
-
   /**
    * Returns the one-line summary the auto-dispatcher should see for this bot.
    * Prefers `config.dispatchHint`; otherwise falls back to the first line of

@@ -78,10 +78,16 @@ export const mergeTurnFiles = (earlier: TurnFileEntry[], later: TurnFileEntry[])
   const map = new Map<string, TurnFileEntry>(earlier.map(e => [e.path, { ...e }]));
   for (const e of later) {
     const existing = map.get(e.path);
-    if (existing) existing.after = e.after;
+    if (existing) { existing.after = e.after; existing.afterMode = e.afterMode; }
     else map.set(e.path, { ...e });
   }
   return [...map.values()];
+};
+
+/** Permission bits of the file at `absPath`, or null when there is none. An
+ *  empty file and no file have the same blob, so this tells them apart too. */
+export const fileMode = async (absPath: string): Promise<number | null> => {
+  try { return (await fs.stat(absPath)).mode & 0o777; } catch { return null; }
 };
 
 export class WriteDiffRecorder {
@@ -90,6 +96,7 @@ export class WriteDiffRecorder {
   /** Path → on-disk blob hashed on the pending call's tool_start. Consumed by
    *  that call's record(), so each call still diffs only its own change. */
   private readonly primed = new Map<string, string>();
+  private readonly primedModes = new Map<string, number | null>();
   /** The turn's undo ledger, in first-write order. */
   private readonly ledger = new Map<string, TurnFileEntry>();
 
@@ -167,6 +174,7 @@ export class WriteDiffRecorder {
       for (const path of paths) {
         // Outside the repo: still hash so a write there can be ledgered; the
         // relative check in record() will name it by absolute path.
+        this.primedModes.set(path, await fileMode(path));
         this.primed.set(path, await this.hashPath(path));
       }
     } catch {
@@ -189,6 +197,7 @@ export class WriteDiffRecorder {
       try {
         await this.git(['hash-object', '-w', '/dev/null'], this.workingDir);
         this.primed.set(absPath, EMPTY_BLOB);
+        this.primedModes.set(absPath, null);
       } catch { /* leave the tool_start prime in place */ }
       return;
     }
@@ -197,7 +206,11 @@ export class WriteDiffRecorder {
     try {
       await fs.writeFile(tmp, content);
       const id = (await this.git(['hash-object', '-w', '--', tmp], this.workingDir)).trim();
-      if (id) this.primed.set(absPath, id);
+      if (id) {
+        this.primed.set(absPath, id);
+        // The tool_start look can have raced the write and seen no file yet.
+        if (this.primedModes.get(absPath) == null) this.primedModes.set(absPath, await fileMode(absPath));
+      }
     } catch {
       /* leave the tool_start prime in place */
     } finally {
@@ -206,6 +219,16 @@ export class WriteDiffRecorder {
   }
 
   /** The committed copy of `rel`, else the empty blob (a new file). */
+  private async headMode(rel: string | null): Promise<number | null | undefined> {
+    if (!rel) return undefined;
+    try {
+      const entry = await this.git(['ls-tree', '--full-tree', 'HEAD', '--', rel], this.workingDir);
+      return entry.trim() ? (entry.startsWith('100755') ? 0o755 : 0o644) : null;
+    } catch {
+      return undefined;
+    }
+  }
+
   private async headBlob(rel: string | null): Promise<string> {
     if (rel) {
       try {
@@ -252,12 +275,20 @@ export class WriteDiffRecorder {
         const { blob: before, exact } = await this.beforeBlob(path, rel, !!opts.cleanAtStart);
         if (before === EMPTY_BLOB) await this.git(['hash-object', '-w', '/dev/null'], this.workingDir);
         const after = await this.hashPath(path);
+        const wasPrimed = this.primedModes.has(path);
+        const beforeMode = wasPrimed ? this.primedModes.get(path) : exact ? await this.headMode(rel) : undefined;
+        const afterMode = await fileMode(path);
         this.primed.delete(path);
+        this.primedModes.delete(path);
         this.lastBlob.set(path, after);
-        if (before === after) continue;
+        // Creating or deleting an empty file changes no content, only whether
+        // the file is there.
+        const appeared = beforeMode !== undefined && (beforeMode === null) !== (afterMode === null);
+        if (before === after && !appeared) continue;
         const ledgered = this.ledger.get(path);
-        if (ledgered) ledgered.after = after;
-        else this.ledger.set(path, { path, ...(exact ? { before } : {}), after });
+        if (ledgered) { ledgered.after = after; ledgered.afterMode = afterMode; }
+        else this.ledger.set(path, { path, ...(exact ? { before, ...(beforeMode !== undefined ? { beforeMode } : {}) } : {}), after, afterMode });
+        if (before === after) continue;
         const name = rel ?? path.replace(/^\/+/, '');
         const raw = await this.git(['diff', '--no-color', before, after], this.workingDir);
         // Git names the sides by blob id; name them by the file instead so the

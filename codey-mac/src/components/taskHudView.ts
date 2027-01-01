@@ -1,4 +1,4 @@
-import type { Chat, TaskBrief, TaskEvent } from '../types';
+import type { Chat, TaskBrief } from '../types';
 
 export type StatusTone = 'accent' | 'green' | 'yellow' | 'red';
 
@@ -33,12 +33,6 @@ export function formatAgo(then: number, now: number = Date.now()): string {
   if (hr < 24) return `${hr}h ago`;
   const day = Math.floor(hr / 24);
   return `${day}d ago`;
-}
-
-/** The newest entry (head, rendered expanded) vs. the collapsed history (rest). */
-export function splitTimeline(timeline: TaskEvent[]): { head?: TaskEvent; rest: TaskEvent[] } {
-  if (!timeline.length) return { head: undefined, rest: [] };
-  return { head: timeline[0], rest: timeline.slice(1) };
 }
 
 /** Condensed view of a TaskBrief for the collapsed-panel Status sidecar. */

@@ -70,12 +70,6 @@ export function branchMessages(chat: Pick<Chat, 'tasks' | 'messages'>, view: Thr
   return chat.messages.filter(m => m.id === anchorId || (!!threadId && m.taskId === threadId))
 }
 
-/** Which branch a message belongs to: a thread id, or null for main. */
-export function branchOfMessage(chat: Pick<Chat, 'tasks' | 'messages'>, messageId: string | undefined): string | null {
-  const taskId = messageId ? chat.messages.find(m => m.id === messageId)?.taskId : undefined
-  return taskId && chatThreadIds(chat).has(taskId) ? taskId : null
-}
-
 /** A thread can branch off a finished reply in the main conversation of a direct chat. */
 export function canStartThread(chat: Chat, message: ChatMessage): boolean {
   if (chat.selection.type === 'team' || chat.botChat?.kind === 'group' || chat.pendingTeam || chat.kind === 'automation') return false

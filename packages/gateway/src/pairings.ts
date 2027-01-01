@@ -92,10 +92,6 @@ export class PairingStore {
     return this.bindings.find(b => b.channel === channel && b.channelUserId === channelUserId);
   }
 
-  listForChannel(channel: ChannelKind): ChannelBinding[] {
-    return this.bindings.filter(b => b.channel === channel);
-  }
-
   list(): ChannelBinding[] {
     return [...this.bindings];
   }

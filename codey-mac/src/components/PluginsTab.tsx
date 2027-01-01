@@ -12,14 +12,6 @@ import type { PluginInfo, PluginInstallResult, PluginUpdateCheck } from '../code
 type Pending = { action: 'install' | 'uninstall'; dir: string; names?: string[] }
 const SETTINGS_PLUGINS = new Set<string>(['browser', 'chrome-companion'])
 
-export function toggleSettingsId(current: string | null, id: string): string | null {
-  return current === id ? null : id
-}
-
-export function showsDetails(openId: string | null, id: string, hasPending: boolean): boolean {
-  return hasPending || openId === id
-}
-
 export const PluginsTab: React.FC<{ searchQuery?: string }> = ({ searchQuery = '' }) => {
   const [plugins, setPlugins] = useState<PluginInfo[]>([])
   const [loading, setLoading] = useState(true)

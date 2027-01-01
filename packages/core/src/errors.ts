@@ -12,12 +12,6 @@ export class BotNotFoundError extends CodeyError {
   }
 }
 
-export class WorkspaceNotFoundError extends CodeyError {
-  constructor(public readonly workspaceName: string) {
-    super(`Workspace not found: ${workspaceName}`);
-  }
-}
-
 export class AgentSpawnError extends CodeyError {
   constructor(public readonly agent: string, message: string) {
     super(`Failed to spawn agent "${agent}": ${message}`);

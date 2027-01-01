@@ -23,9 +23,3 @@ export interface VoiceLevelDetail {
   levels: number[]
   targetId: string
 }
-
-export function toggleVoiceInput(targetId: string) {
-  window.dispatchEvent(new CustomEvent<VoiceToggleDetail>(VOICE_TOGGLE_EVENT, {
-    detail: { targetId },
-  }))
-}

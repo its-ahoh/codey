@@ -4,7 +4,7 @@ import {
   type NodeProps, type EdgeProps,
 } from '@xyflow/react'
 import { C } from '../theme'
-import type { NodeRunStatus } from './teamRunModel'
+export type NodeRunStatus = 'pending' | 'running' | 'done' | 'failed' | 'askedUser'
 
 export const EDGE_COLOR = C.accent
 

@@ -1,13 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import {
-  MAX_ENTRY_CHARS,
-  MEMORY_TYPES,
-  isMemoryType,
-  labelFor,
-  sortItems,
-  toCoMemoItem,
-  validateContent,
-} from './codey-memory'
+import { MAX_ENTRY_CHARS, MEMORY_TYPES, isMemoryType, labelFor, toCoMemoItem, validateContent } from './codey-memory'
 import type { CodeyMemoryItem } from './codey-memory'
 
 const item = (over: Partial<CodeyMemoryItem>): CodeyMemoryItem => ({
@@ -32,14 +24,6 @@ describe('toCoMemoItem', () => {
     })).toMatchObject({ id: 'shared', version: 7, source: 'co-memo', type: 'preference', tags: ['user'] })
   })
 
-})
-
-describe('sortItems', () => {
-  it('puts the most recently changed first and does not mutate the input', () => {
-    const input = [item({ id: 'a', updatedAt: 1 }), item({ id: 'b', updatedAt: 5 })]
-    expect(sortItems(input).map(i => i.id)).toEqual(['b', 'a'])
-    expect(input.map(i => i.id)).toEqual(['a', 'b'])
-  })
 })
 
 describe('labelFor', () => {

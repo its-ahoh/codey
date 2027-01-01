@@ -1,8 +1,4 @@
-// NOTE: this module runs in the renderer (nodeIntegration is off), so it must
-// not import Node's 'path' — that externalizes to require() and crashes the
-// renderer bundle. The path building below is plain string work (macOS paths).
 
-export interface BranchData { current: string; local: string[]; remote: string[] }
 export interface WorktreeData { branch: string; path: string; isMain: boolean }
 
 /** Case-insensitive substring filter; empty query returns the list unchanged. */

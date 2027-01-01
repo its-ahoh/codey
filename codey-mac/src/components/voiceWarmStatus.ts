@@ -49,8 +49,3 @@ export function warmTooltip(elapsedSeconds: number): string {
   const mins = Math.round(TYPICAL_WARM_SECONDS / 60)
   return `Preparing the on-device model (${elapsed} so far, usually about ${mins} minutes).`
 }
-
-/** Short label for the same state where there is no room for the tooltip. */
-export function warmShortLabel(elapsedSeconds: number): string {
-  return `Preparing model… ${formatWarmElapsed(elapsedSeconds)}`
-}

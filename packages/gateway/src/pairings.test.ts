@@ -55,21 +55,6 @@ describe('PairingStore', () => {
     expect(binding?.prefs?.agent).toBe('claude-code');
   });
 
-  it('lists only completed pairings for the requested channel', () => {
-    const file = storeFile();
-    const store = new PairingStore(file);
-    store.completePairing(store.startPairing({ channel: 'telegram' }), {
-      channel: 'telegram', channelUserId: 'u1', channelChatId: 'c1',
-    });
-    // A started-but-never-completed code, plus a binding on another channel.
-    store.startPairing({ channel: 'telegram' });
-    store.completePairing(store.startPairing({ channel: 'discord' }), {
-      channel: 'discord', channelUserId: 'd1', channelChatId: 'dc1',
-    });
-
-    expect(new PairingStore(file).listForChannel('telegram')).toHaveLength(1);
-  });
-
   it('rejects an expired code', async () => {
     const store = new PairingStore(storeFile());
     const code = store.startPairing({ channel: 'telegram', ttlMs: 0 });

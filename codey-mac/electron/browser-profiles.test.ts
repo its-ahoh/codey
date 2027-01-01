@@ -7,7 +7,6 @@ import {
   assertProfileName,
   BrowserProfileStore,
   availableProfileName,
-  cookieMatchesUrl,
   siteCoversHost,
   summarizeProfileSites,
   deriveProfileNameFromFile,
@@ -356,39 +355,6 @@ describe('availableProfileName', () => {
       const name = availableProfileName(host, [])
       expect(() => assertProfileName(name)).not.toThrow()
     }
-  })
-})
-
-const cookie = (over: Partial<Parameters<typeof cookieMatchesUrl>[0]> = {}) => ({
-  name: 'session',
-  value: 'abc',
-  domain: 'example.com',
-  path: '/',
-  expires: -1,
-  httpOnly: true,
-  secure: true,
-  sameSite: 'lax' as const,
-  ...over,
-})
-
-describe('cookieMatchesUrl', () => {
-  it('matches a domain cookie on its subdomains but not a host-only one', () => {
-    const url = new URL('https://app.example.com/')
-    expect(cookieMatchesUrl(cookie(), url)).toBe(true)
-    expect(cookieMatchesUrl(cookie({ hostOnly: true }), url)).toBe(false)
-    expect(cookieMatchesUrl(cookie({ hostOnly: true, domain: 'app.example.com' }), url)).toBe(true)
-  })
-
-  it('does not match a lookalike host that merely ends the same way', () => {
-    expect(cookieMatchesUrl(cookie(), new URL('https://notexample.com/'))).toBe(false)
-  })
-
-  it('respects the secure flag and path scope', () => {
-    expect(cookieMatchesUrl(cookie(), new URL('http://example.com/'))).toBe(false)
-    expect(cookieMatchesUrl(cookie({ secure: false }), new URL('http://example.com/'))).toBe(true)
-    const scoped = cookie({ path: '/app' })
-    expect(cookieMatchesUrl(scoped, new URL('https://example.com/app/inbox'))).toBe(true)
-    expect(cookieMatchesUrl(scoped, new URL('https://example.com/apple'))).toBe(false)
   })
 })
 

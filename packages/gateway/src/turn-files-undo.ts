@@ -16,7 +16,7 @@ import { promises as fs } from 'fs';
 import * as path from 'path';
 import type { TurnFileEntry } from '@codey/core';
 import { chatRefPrefix, type CheckpointGit, defaultCheckpointGit } from './turn-checkpoints';
-import { EMPTY_BLOB } from './write-diff-recorder';
+import { EMPTY_BLOB, fileMode } from './write-diff-recorder';
 
 /** Ref that keeps a turn's ledger blobs alive. */
 export const turnFilesRef = (chatId: string, messageId: string): string =>
@@ -69,7 +69,7 @@ export function combineTurnFiles(turns: TurnFileEntry[][]): TurnFileEntry[] {
   for (const turn of turns) {
     for (const e of turn) {
       const existing = map.get(e.path);
-      if (existing) existing.after = e.after;
+      if (existing) { existing.after = e.after; existing.afterMode = e.afterMode; }
       else map.set(e.path, { ...e });
     }
   }
@@ -84,6 +84,11 @@ async function currentBlob(cwd: string, absPath: string, git: CheckpointGit): Pr
     return EMPTY_BLOB;
   }
   return (await git(['hash-object', '--', absPath], cwd)).trim();
+}
+
+/** Whether the file is there on one side of an entry. */
+function existsOn(blob: string, mode: number | null | undefined): boolean {
+  return mode === undefined ? blob !== EMPTY_BLOB : mode !== null;
 }
 
 async function blobExists(cwd: string, blob: string, git: CheckpointGit): Promise<boolean> {
@@ -121,7 +126,9 @@ export async function planFileRestore(
     if (!f.before) { plan.unknown.push(f.path); continue; }
     const expected = direction === 'undo' ? f.after : f.before;
     const target = direction === 'undo' ? f.before : f.after;
-    if (await currentBlob(cwd, f.path, git) !== expected) plan.conflicts.push(f.path);
+    const expectedMode = direction === 'undo' ? f.afterMode : f.beforeMode;
+    const moved = expectedMode !== undefined && (await fileMode(f.path) !== null) !== existsOn(expected, expectedMode);
+    if (moved || await currentBlob(cwd, f.path, git) !== expected) plan.conflicts.push(f.path);
     else if (!(await blobExists(cwd, target, git))) plan.missing.push(f.path);
   }
   return plan;
@@ -145,8 +152,8 @@ export function planBlocker(plan: FileRestorePlan, cwd: string, direction: 'undo
   return null;
 }
 
-/** Writes each path back to `before` (undo) or `after` (redo). The empty blob
- *  means the file did not exist, so it is deleted. */
+/** Writes each path back to `before` (undo) or `after` (redo), permissions
+ *  included, or deletes it where there was no file. */
 export async function applyFileRestore(
   cwd: string,
   files: TurnFileEntry[],
@@ -154,19 +161,33 @@ export async function applyFileRestore(
 ): Promise<void> {
   for (const f of files) {
     const target = direction === 'undo' ? f.before! : f.after;
-    if (target === EMPTY_BLOB) {
+    const mode = direction === 'undo' ? f.beforeMode : f.afterMode;
+    if (!existsOn(target, mode)) {
       await fs.rm(f.path, { force: true });
       continue;
     }
-    const content = await readBlob(cwd, target);
+    const content = await readBlob(cwd, target, f.path);
     await fs.mkdir(path.dirname(f.path), { recursive: true });
     await fs.writeFile(f.path, content);
+    if (mode != null) await fs.chmod(f.path, mode);
   }
 }
 
-function readBlob(cwd: string, blob: string): Promise<Buffer> {
+/** A blob as it belongs on disk at `absPath`: git stores a file through its
+ *  line-ending and LFS filters, so those are applied the other way here. */
+async function readBlob(cwd: string, blob: string, absPath: string): Promise<Buffer> {
+  try {
+    const root = await repoRootOf(cwd);
+    const dir = await fs.realpath(path.dirname(absPath)).catch(() => path.dirname(absPath));
+    const rel = path.relative(root, path.join(dir, path.basename(absPath)));
+    if (!rel.startsWith('..') && !path.isAbsolute(rel)) return await rawBlob(root, ['--filters', `--path=${rel}`, blob]);
+  } catch { /* outside the repository, or a filter that is not installed */ }
+  return rawBlob(cwd, ['blob', blob]);
+}
+
+function rawBlob(cwd: string, args: string[]): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    execFile('git', ['cat-file', 'blob', blob], { cwd, encoding: 'buffer', maxBuffer: 256 * 1024 * 1024 },
+    execFile('git', ['cat-file', ...args], { cwd, encoding: 'buffer', maxBuffer: 256 * 1024 * 1024 },
       (err, stdout) => (err ? reject(err) : resolve(stdout as Buffer)));
   });
 }

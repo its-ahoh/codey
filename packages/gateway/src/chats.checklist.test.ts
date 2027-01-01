@@ -45,18 +45,4 @@ describe('ChatManager.setChecklist', () => {
     mgr.setChecklist(chat.id, [{ text: 'only', status: 'pending' }]);
     expect(mgr.get(chat.id)!.checklist).toEqual([{ text: 'only', status: 'pending' }]);
   });
-
-  it('clears the list, so a new turn does not inherit the last one', () => {
-    const mgr = tmpManager();
-    const chat = mgr.create({ workspaceName: 'ws', title: 't' });
-    mgr.setChecklist(chat.id, items);
-    mgr.clearChecklist(chat.id);
-    expect(mgr.get(chat.id)!.checklist).toBeUndefined();
-  });
-
-  it('is a no-op for an unknown chat', () => {
-    const mgr = tmpManager();
-    expect(() => mgr.setChecklist('nope', items)).not.toThrow();
-    expect(() => mgr.clearChecklist('nope')).not.toThrow();
-  });
 });

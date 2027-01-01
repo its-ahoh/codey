@@ -94,10 +94,6 @@ export const NOTIFY_OPTIONS: ReadonlyArray<{ value: NotifyMode; label: string }>
   { value: 'none', label: 'Never' },
 ]
 
-export function notifyLabel(mode: NotifyMode): string {
-  return NOTIFY_OPTIONS.find(o => o.value === mode)!.label.toLowerCase()
-}
-
 // ---- One-pager helpers ----
 
 interface LocalParts { year: number; month: number; day: number; hour: number; minute: number; dayOfWeek: number }
